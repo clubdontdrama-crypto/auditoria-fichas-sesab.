@@ -30,6 +30,7 @@ from src.rotas import (
     calcular_trecho,
     detalhar_endereco,
     link_google_maps,
+    rotulo_botao_rota,
     rota_manual,
     sugerir_enderecos,
 )
@@ -471,11 +472,17 @@ def _bloco_referencia(config: dict[str, Any], info: ProvedorLeitura) -> None:
 
 def _secao_rotas(config: dict[str, Any]) -> None:
     st.subheader("2. Rotas dos três trechos")
-    st.caption(
-        "A referência é o Google Maps. O cálculo pela API usa o trânsito de agora, "
-        "não o trânsito da hora da remoção. Para o horário real, abra o link do Maps "
-        "e informe KM e minutos no modo manual."
-    )
+    if obter_segredo("GOOGLE_MAPS_API_KEY"):
+        st.caption(
+            "A referência é o Google Maps. O cálculo pela API usa o trânsito de agora, "
+            "não o trânsito da hora da remoção. Para o horário real, abra o link do Maps "
+            "e informe KM e minutos no modo manual."
+        )
+    else:
+        st.caption(
+            "Cálculo automático pelo OpenStreetMap/OSRM, gratuito e sem trânsito em tempo real. "
+            "O link do Google Maps ao lado serve para conferir o trecho."
+        )
     st.session_state.setdefault("coords", {})
     if st.session_state.get("erro_endereco"):
         st.error(st.session_state.pop("erro_endereco"))
@@ -489,8 +496,6 @@ def _secao_rotas(config: dict[str, Any]) -> None:
         "destino_base": (_endereco_unidade(destino_nome, unidades), base),
     }
     chave_google = obter_segredo("GOOGLE_MAPS_API_KEY")
-    if not chave_google:
-        st.info("GOOGLE_MAPS_API_KEY não está configurada. Use o modo manual ou o link do Maps.")
     for chave, rotulo in TRECHOS_UI:
         with st.container(border=True):
             st.markdown(f"**{rotulo}**")
@@ -516,7 +521,7 @@ def _secao_rotas(config: dict[str, Any]) -> None:
                 st.markdown(f"[Abrir este trecho no Google Maps]({link_google_maps(origem_txt, destino_txt)})")
             botoes = st.columns(2)
             with botoes[0]:
-                if st.button("Calcular com o Google", key=f"calc_{chave}", disabled=not chave_google):
+                if st.button(rotulo_botao_rota(chave_google), key=f"calc_{chave}"):
                     _calcular(chave, config, chave_google)
             with botoes[1]:
                 st.caption("Modo manual: números que você viu no Maps.")
@@ -649,7 +654,8 @@ def _mostrar_opcoes(trecho: str) -> None:
     if chave not in st.session_state:
         st.session_state[chave] = rotulos[indice]
     st.radio("Rota adotada neste trecho", rotulos, key=chave)
-    fonte = "Google" if rota.get("fonte") == "google" else "manual"
+    fontes = {"google": "Google", "openstreetmap": "OpenStreetMap/OSRM", "manual": "manual"}
+    fonte = fontes.get(rota.get("fonte"), "manual")
     st.caption(f"Fonte: {fonte}. Registrado em {rota.get('calculado_em') or '—'}.")
 
 

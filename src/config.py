@@ -36,8 +36,8 @@ PADRAO: dict[str, Any] = {
     "base_padrao": {
         "nome": "GAMA LAURO DE FREITAS",
         "endereco": "",
-        "latitude": None,
-        "longitude": None,
+        "latitude": -12.8944,
+        "longitude": -38.3277,
     },
     "permanencia_max_minutos": 30,
     "tolerancia_km_menos": 0.5,

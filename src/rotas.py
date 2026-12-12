@@ -1,33 +1,57 @@
-"""Google Routes API, Places e o modo manual de KM/minutos.
+"""Rotas do Google, do OpenStreetMap/OSRM e o modo manual de KM/minutos.
 
-Cada trecho é uma consulta ``computeRoutes`` com ``TRAFFIC_AWARE`` e
-rotas alternativas. O horário de partida enviado é "agora": a API não
-guarda o trânsito histórico do horário do BDV. Para aquele trânsito, o
-TARM usa o modo manual com os números que viu no Google Maps.
+Com ``GOOGLE_MAPS_API_KEY``, cada trecho é uma consulta ``computeRoutes``
+com ``TRAFFIC_AWARE`` e rotas alternativas. Sem a chave, o mesmo botão
+geocodifica no Nominatim e roteia no OSRM público, sem trânsito em tempo
+real. O horário de partida do Google é "agora": a API não guarda o
+trânsito histórico do horário do BDV. Para aquele trânsito, o TARM usa o
+modo manual com os números que viu no Google Maps.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 from urllib.parse import quote
 
 import requests
 
 from src.tempo import agora_iso
+from src.texto import normalizar_comparacao
 from src.visao import sanitizar_mensagem
 
 URL_ROTAS = "https://routes.googleapis.com/directions/v2:computeRoutes"
 URL_AUTOCOMPLETE = "https://places.googleapis.com/v1/places:autocomplete"
 URL_PLACE = "https://places.googleapis.com/v1/places/"
+URL_NOMINATIM = "https://nominatim.openstreetmap.org/search"
+URL_OSRM = "https://router.project-osrm.org/route/v1/driving"
+USER_AGENT_OSM = "AuditoriaFichasSESAB/1.0"
+# Centro de Lauro de Freitas. Vale só se o Nominatim não achar o nome fantasia.
+# O config.json (base_padrao.latitude/longitude) substitui este par quando preenchido.
+COORDENADA_GAMA_LAURO = (-12.8944, -38.3277)
+_CACHE_GEO: dict[str, tuple[float, float]] = {}
 
 _COORD = re.compile(r"^\s*(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$")
 
 
 class RotasError(RuntimeError):
     """Falha de rota com mensagem já limpa de chaves."""
+
+
+def rotulo_botao_rota(api_key: str) -> str:
+    """Com chave do Google, o botão deixa explícito o provedor pago."""
+
+    if (api_key or "").strip():
+        return "Calcular com o Google"
+    return "Calcular rota (gratuito)"
+
+
+def limpar_cache_geocodificacao() -> None:
+    """Esvazia o cache do Nominatim. Os testes usam isto entre casos."""
+
+    _CACHE_GEO.clear()
 
 
 def link_google_maps(origem: str, destino: str) -> str:
@@ -129,7 +153,236 @@ def interpretar_resposta_rotas(payload: dict[str, Any], trecho: str, origem: str
     }
 
 
+def _km_uma_casa(metros: int | float) -> float:
+    return float((Decimal(str(metros)) / Decimal(1000)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
+def _minutos_inteiros(segundos: int | float) -> float:
+    return float((Decimal(str(segundos)) / Decimal(60)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _coordenada_base(texto: str) -> tuple[float, float] | None:
+    if normalizar_comparacao(texto) != "gama lauro de freitas":
+        return None
+    try:
+        from src.config import carregar_config
+
+        base = carregar_config().get("base_padrao") or {}
+        lat = base.get("latitude")
+        lng = base.get("longitude")
+        if lat is not None and lng is not None:
+            return float(lat), float(lng)
+    except Exception:
+        pass
+    return COORDENADA_GAMA_LAURO
+
+
+def _ja_cita_bahia(texto: str) -> bool:
+    return "bahia" in normalizar_comparacao(texto)
+
+
+def _nominatim(consulta: str, session: Any | None) -> tuple[float, float] | None:
+    sessao = session or requests
+    try:
+        resposta = sessao.get(
+            URL_NOMINATIM,
+            params={"q": consulta, "format": "json", "limit": 1, "countrycodes": "br"},
+            headers={"User-Agent": USER_AGENT_OSM},
+            timeout=20,
+        )
+    except requests.Timeout as exc:
+        raise RotasError(
+            "A busca de endereço no OpenStreetMap demorou demais. Tente de novo ou cole lat,lng do Google Maps."
+        ) from exc
+    except requests.RequestException as exc:
+        raise RotasError(
+            "Não foi possível consultar o OpenStreetMap. Tente de novo ou cole lat,lng do Google Maps."
+        ) from exc
+    if getattr(resposta, "status_code", 200) >= 400:
+        raise RotasError("O OpenStreetMap não respondeu à busca de endereço. Tente de novo ou cole lat,lng.")
+    try:
+        payload = resposta.json()
+    except ValueError as exc:
+        raise RotasError("O OpenStreetMap não devolveu um endereço utilizável.") from exc
+    if not isinstance(payload, list) or not payload or not isinstance(payload[0], dict):
+        return None
+    try:
+        return float(payload[0]["lat"]), float(payload[0]["lon"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def geocodificar(texto: str | None, session: Any | None = None) -> tuple[float, float]:
+    """Coordenada direta, cache, Nominatim e, por último, a base cadastrada."""
+
+    coordenadas = parse_coordenadas(texto)
+    if coordenadas:
+        return coordenadas
+    consulta = (texto or "").strip()
+    if not consulta:
+        raise RotasError("Informe o endereço ou as coordenadas do ponto.")
+    chave = normalizar_comparacao(consulta)
+    guardado = _CACHE_GEO.get(chave)
+    if guardado:
+        return guardado
+    achado = _nominatim(consulta, session)
+    if achado is None and not _ja_cita_bahia(consulta):
+        achado = _nominatim(f"{consulta}, Bahia, Brasil", session)
+    if achado is None:
+        achado = _coordenada_base(consulta)
+    if achado is None:
+        raise RotasError(
+            f"Não foi possível localizar «{consulta}». "
+            "Informe a rua e a cidade, ou cole lat,lng do Google Maps."
+        )
+    _CACHE_GEO[chave] = achado
+    return achado
+
+
+def interpretar_resposta_osrm(
+    payload: dict[str, Any], trecho: str, origem: str, destino: str, fuso: str
+) -> dict[str, Any]:
+    """A primeira rota do OSRM é a principal. A segunda, se vier, é a alternativa."""
+
+    if not isinstance(payload, dict) or payload.get("code") != "Ok":
+        raise RotasError(
+            "O OpenStreetMap não encontrou uma rota de carro para este trecho. "
+            "Confira os endereços ou use o modo manual."
+        )
+    brutas = payload.get("routes")
+    if not isinstance(brutas, list) or not brutas:
+        raise RotasError(
+            "O OpenStreetMap não encontrou uma rota de carro para este trecho. "
+            "Confira os endereços ou use o modo manual."
+        )
+    opcoes = []
+    for indice, rota in enumerate(brutas, start=1):
+        if not isinstance(rota, dict) or rota.get("distance") is None or rota.get("duration") is None:
+            continue
+        opcoes.append(
+            {
+                "km": _km_uma_casa(rota["distance"]),
+                "minutos": _minutos_inteiros(rota["duration"]),
+                "descricao": "Rota principal" if indice == 1 else f"Rota alternativa {indice - 1}",
+                "selecionada": indice == 1,
+            }
+        )
+    if not opcoes:
+        raise RotasError("A resposta do OpenStreetMap não trouxe KM e duração utilizáveis.")
+    return {
+        "trecho": trecho,
+        "fonte": "openstreetmap",
+        "calculado_em": agora_iso(fuso),
+        "origem": origem,
+        "destino": destino,
+        "erro": None,
+        "opcoes": opcoes,
+    }
+
+
+def _resolver_ponto(
+    texto: str,
+    lat: float | None,
+    lng: float | None,
+    session: Any | None,
+    qual: str,
+) -> tuple[float, float]:
+    if lat is not None and lng is not None:
+        return float(lat), float(lng)
+    try:
+        return geocodificar(texto, session=session)
+    except RotasError as exc:
+        visivel = (texto or "").strip() or "vazio"
+        raise RotasError(f"{qual} «{visivel}»: {exc}") from exc
+
+
+def _formatar_coord(valor: float) -> str:
+    return f"{float(valor):.6f}"
+
+
+def calcular_trecho_osm(
+    trecho: str,
+    origem_texto: str,
+    destino_texto: str,
+    fuso: str = "America/Bahia",
+    origem_lat: float | None = None,
+    origem_lng: float | None = None,
+    destino_lat: float | None = None,
+    destino_lng: float | None = None,
+    session: Any | None = None,
+) -> dict[str, Any]:
+    """Geocodifica no Nominatim e pede a rota de carro ao OSRM público."""
+
+    lat1, lon1 = _resolver_ponto(origem_texto, origem_lat, origem_lng, session, "Origem")
+    lat2, lon2 = _resolver_ponto(destino_texto, destino_lat, destino_lng, session, "Destino")
+    url = (
+        f"{URL_OSRM}/{_formatar_coord(lon1)},{_formatar_coord(lat1)};"
+        f"{_formatar_coord(lon2)},{_formatar_coord(lat2)}"
+        "?overview=false&alternatives=true"
+    )
+    sessao = session or requests
+    try:
+        resposta = sessao.get(url, headers={"User-Agent": USER_AGENT_OSM}, timeout=30)
+    except requests.Timeout as exc:
+        raise RotasError(
+            "O cálculo gratuito da rota demorou demais. Tente de novo ou use o modo manual."
+        ) from exc
+    except requests.RequestException as exc:
+        raise RotasError(
+            "Não foi possível calcular a rota gratuita (OpenStreetMap). Tente de novo ou use o modo manual."
+        ) from exc
+    if getattr(resposta, "status_code", 200) >= 400:
+        raise RotasError(
+            "O OpenStreetMap não calculou esta rota. Confira os endereços ou use o modo manual."
+        )
+    try:
+        payload = resposta.json()
+    except ValueError as exc:
+        raise RotasError("O OpenStreetMap não devolveu a rota em JSON.") from exc
+    return interpretar_resposta_osrm(payload, trecho, origem_texto, destino_texto, fuso)
+
+
 def calcular_trecho(
+    trecho: str,
+    origem_texto: str,
+    destino_texto: str,
+    api_key: str,
+    fuso: str = "America/Bahia",
+    origem_lat: float | None = None,
+    origem_lng: float | None = None,
+    destino_lat: float | None = None,
+    destino_lng: float | None = None,
+    session: Any | None = None,
+) -> dict[str, Any]:
+    """Google Routes se houver chave. Sem chave, OpenStreetMap/OSRM."""
+
+    if (api_key or "").strip():
+        return _calcular_trecho_google(
+            trecho,
+            origem_texto,
+            destino_texto,
+            api_key,
+            fuso,
+            origem_lat,
+            origem_lng,
+            destino_lat,
+            destino_lng,
+            session,
+        )
+    return calcular_trecho_osm(
+        trecho,
+        origem_texto,
+        destino_texto,
+        fuso,
+        origem_lat,
+        origem_lng,
+        destino_lat,
+        destino_lng,
+        session,
+    )
+
+
+def _calcular_trecho_google(
     trecho: str,
     origem_texto: str,
     destino_texto: str,

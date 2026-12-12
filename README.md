@@ -43,7 +43,7 @@ GOOGLE_MAPS_API_KEY=sua_chave
 - `PROVEDOR_VISAO`: `gemini`, `anthropic` ou vazio. Vazio escolhe Gemini quando `GEMINI_API_KEY` existe e, se não existir, a Anthropic.
 - `ANTHROPIC_API_KEY`: alternativa. Sem nenhuma das duas chaves, o painel segue em demonstração e digitação manual.
 - `MODELO_VISAO`: opcional, só para a Anthropic. Se estiver preenchida, prevalece sobre `config.json`. O id antigo `claude-sonnet-4-5` foi aposentado na API; o painel usa `claude-sonnet-4-6`.
-- `GOOGLE_MAPS_API_KEY`: habilite **Routes API** (`computeRoutes`) e **Places API (New)**. Sem ela, use o link do Maps e o modo manual.
+- `GOOGLE_MAPS_API_KEY`: opcional. Com ela, o cálculo usa a Routes API do Google (trânsito de agora). Sem ela, o botão **Calcular rota (gratuito)** usa OpenStreetMap (Nominatim para achar o endereço e OSRM para KM e minutos), sem trânsito em tempo real. O link do Google Maps continua ao lado para conferência. Coordenadas `lat,lng` não passam pelo Nominatim. O nome fantasia `GAMA LAURO DE FREITAS`, se o mapa não reconhecer, usa a coordenada editável em `config.json` (`base_padrao`).
 
 Reinicie o `rodar_windows.bat` depois de salvar o `.env`.
 
@@ -163,7 +163,7 @@ Quando a regra ou o dado é ambíguo, o sistema aponta o erro. Estas são as dec
 16. Permanência “até 30 minutos” inclui os 30 exatos. 31 minutos sem texto é erro. Vale para origem e destino.
 17. Rasura `null` é erro: não se presume ficha limpa. Cada item de `campos_incertos` é erro da R9 até o TARM conferir e apagar o item.
 18. O hodômetro dos seis pontos não pode diminuir. Os horários completos precisam estar em ordem cronológica.
-19. A API de rotas usa o trânsito de agora (`departureTime` alguns minutos à frente), com `TRAFFIC_AWARE` e `computeAlternativeRoutes`. Ela não reconstrói o trânsito da hora real da remoção. Para essa hora, o TARM usa o modo manual com os números que viu no Maps.
+19. Com `GOOGLE_MAPS_API_KEY`, a API de rotas usa o trânsito de agora (`departureTime` alguns minutos à frente), com `TRAFFIC_AWARE` e `computeAlternativeRoutes`. Sem a chave, o mesmo botão consulta o OSRM (OpenStreetMap), que não tem trânsito em tempo real: a primeira rota é a principal e a segunda, se vier, entra como alternativa para R5, R6 e R8. Nenhuma das duas reconstrói o trânsito da hora real da remoção. Para aquela hora, o TARM usa o modo manual com os números que viu no Maps.
 20. A leitura sem API não inventa campo: ou recupera o bloco dos PDFs de exemplo, ou lê rótulos explícitos. Foto sem texto fica em branco para digitação.
 21. A visão (Google Gemini ou Anthropic) devolve JSON. Valor com tipo inesperado vira `null` e entra em `campos_incertos`. Número inteiro na idade vira texto (`67` → `"67"`), porque esse valor foi lido, não inventado.
 22. Contas novas só são criadas por um administrador.
@@ -188,7 +188,7 @@ config.json            tolerâncias, base, retenção, modelo
 src/auth.py            hash e validação de senha
 src/db.py              SQLite e migração automática
 src/visao.py           Google Gemini e Anthropic
-src/rotas.py           Routes, Places e modo manual
+src/rotas.py           Google Routes, OpenStreetMap/OSRM e modo manual
 src/regras/            R1 a R9, uma função por regra
 src/relatorios.py      indicadores
 src/exportacao.py      CSV, Excel e PDF
