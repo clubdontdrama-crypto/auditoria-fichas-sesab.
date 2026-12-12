@@ -1,0 +1,76 @@
+{
+  "descricao": "Exemplo fictício de ficha que passa em todas as regras R1 a R9. Acentos, caixa e espaços duplos diferem da referência da SESAB de propósito e ainda assim são aceitos.",
+  "ficha": {
+    "paciente": "Maria das Dores Souza",
+    "idade": "67",
+    "unidade_origem": "UPA Cajazeiras",
+    "unidade_destino": "Hospital São Rafael",
+    "datas": ["26/03/2026"],
+    "viatura": "USA-12",
+    "equipe": "Equipe Alfa",
+    "carimbo_medico_origem": {"legivel": true, "outro_profissional": false},
+    "carimbo_medico_destino": {"legivel": true, "outro_profissional": false},
+    "email_autorizacao_sesab": false,
+    "bdv": {
+      "saida_base": {"horario": "26/03/2026 08:00", "km": 10000},
+      "chegada_origem": {"horario": "26/03/2026 08:20", "km": 10012},
+      "saida_origem": {"horario": "26/03/2026 08:40", "km": 10012},
+      "chegada_destino": {"horario": "26/03/2026 09:05", "km": 10025},
+      "saida_destino": {"horario": "26/03/2026 09:25", "km": 10025},
+      "chegada_base": {"horario": "26/03/2026 09:50", "km": 10040}
+    },
+    "justificativas": {
+      "base_origem": {"rota_km": null, "tempo_intercorrencia": null, "km_rota_justificada": null, "minutos_rota_justificada": null},
+      "origem_destino": {"rota_km": null, "tempo_intercorrencia": null, "km_rota_justificada": null, "minutos_rota_justificada": null},
+      "destino_base": {"rota_km": null, "tempo_intercorrencia": null, "km_rota_justificada": null, "minutos_rota_justificada": null},
+      "permanencia_origem": null,
+      "permanencia_destino": null
+    },
+    "rasuras_sinalizadas": false,
+    "campos_incertos": []
+  },
+  "referencia": {
+    "paciente": "MARIA  DAS DORES SOUZA",
+    "idade": "67",
+    "unidade_origem": "upa   cajazeiras",
+    "unidade_destino": "Hospital Sao Rafael"
+  },
+  "rotas": [
+    {
+      "trecho": "base_origem",
+      "fonte": "manual",
+      "calculado_em": "2026-03-26T08:00:00-03:00",
+      "origem": "GAMA LAURO DE FREITAS",
+      "destino": "UPA Cajazeiras",
+      "erro": null,
+      "opcoes": [
+        {"km": 12, "minutos": 20, "descricao": "Via principal", "selecionada": true},
+        {"km": 15, "minutos": 28, "descricao": "Via mais longa", "selecionada": false}
+      ]
+    },
+    {
+      "trecho": "origem_destino",
+      "fonte": "manual",
+      "calculado_em": "2026-03-26T08:40:00-03:00",
+      "origem": "UPA Cajazeiras",
+      "destino": "Hospital São Rafael",
+      "erro": null,
+      "opcoes": [
+        {"km": 13, "minutos": 25, "descricao": "Via principal", "selecionada": true},
+        {"km": 16, "minutos": 33, "descricao": "Via mais longa", "selecionada": false}
+      ]
+    },
+    {
+      "trecho": "destino_base",
+      "fonte": "manual",
+      "calculado_em": "2026-03-26T09:25:00-03:00",
+      "origem": "Hospital São Rafael",
+      "destino": "GAMA LAURO DE FREITAS",
+      "erro": null,
+      "opcoes": [
+        {"km": 15, "minutos": 25, "descricao": "Via principal", "selecionada": true},
+        {"km": 18, "minutos": 35, "descricao": "Via mais longa", "selecionada": false}
+      ]
+    }
+  ]
+}

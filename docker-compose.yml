@@ -1,0 +1,15 @@
+services:
+  auditoria:
+    build: .
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    environment:
+      AUDITORIA_DATA_DIR: /app/data
+    volumes:
+      - auditoria_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  auditoria_data:

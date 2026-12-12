@@ -1,0 +1,75 @@
+{
+  "descricao": "Exemplo fictício que dispara as regras R1 a R9. Serve para treinar o TARM e para o teste automático. Não é paciente real.",
+  "ficha": {
+    "paciente": "Joao de Souza",
+    "idade": "68 anos",
+    "unidade_origem": "UPA Cajazeiras",
+    "unidade_destino": "HGE",
+    "datas": ["26/03/26", "31/02/2026"],
+    "viatura": "USB-04",
+    "equipe": null,
+    "carimbo_medico_origem": {"legivel": false, "outro_profissional": false},
+    "carimbo_medico_destino": {"legivel": true, "outro_profissional": true},
+    "email_autorizacao_sesab": false,
+    "bdv": {
+      "saida_base": {"horario": "26/03/2026 08:00", "km": 5000},
+      "chegada_origem": {"horario": "26/03/2026 08:40", "km": 5015},
+      "saida_origem": {"horario": "26/03/2026 09:20", "km": 5015},
+      "chegada_destino": {"horario": "26/03/2026 09:50", "km": 5030},
+      "saida_destino": {"horario": "26/03/2026 10:10", "km": 5030},
+      "chegada_base": {"horario": "26/03/2026 10:00", "km": 5020}
+    },
+    "justificativas": {
+      "base_origem": {"rota_km": null, "tempo_intercorrencia": null, "km_rota_justificada": null, "minutos_rota_justificada": null},
+      "origem_destino": {"rota_km": null, "tempo_intercorrencia": null, "km_rota_justificada": null, "minutos_rota_justificada": null},
+      "destino_base": {"rota_km": null, "tempo_intercorrencia": null, "km_rota_justificada": null, "minutos_rota_justificada": null},
+      "permanencia_origem": null,
+      "permanencia_destino": null
+    },
+    "rasuras_sinalizadas": true,
+    "campos_incertos": ["idade"]
+  },
+  "referencia": {
+    "paciente": "João da Souza",
+    "idade": "68",
+    "unidade_origem": "UPA de Cajazeiras",
+    "unidade_destino": "Hospital Geral do Estado"
+  },
+  "rotas": [
+    {
+      "trecho": "base_origem",
+      "fonte": "manual",
+      "calculado_em": "2026-03-26T08:00:00-03:00",
+      "origem": "GAMA LAURO DE FREITAS",
+      "destino": "UPA Cajazeiras",
+      "erro": null,
+      "opcoes": [
+        {"km": 12, "minutos": 25, "descricao": "Rota adotada", "selecionada": true},
+        {"km": 10, "minutos": 20, "descricao": "Alternativa mais curta e mais rápida", "selecionada": false}
+      ]
+    },
+    {
+      "trecho": "origem_destino",
+      "fonte": "manual",
+      "calculado_em": "2026-03-26T09:20:00-03:00",
+      "origem": "UPA Cajazeiras",
+      "destino": "HGE",
+      "erro": null,
+      "opcoes": [
+        {"km": 15, "minutos": 30, "descricao": "Via principal", "selecionada": true},
+        {"km": 18, "minutos": 40, "descricao": "Via mais longa", "selecionada": false}
+      ]
+    },
+    {
+      "trecho": "destino_base",
+      "fonte": "manual",
+      "calculado_em": "2026-03-26T10:10:00-03:00",
+      "origem": "HGE",
+      "destino": "GAMA LAURO DE FREITAS",
+      "erro": null,
+      "opcoes": [
+        {"km": 12, "minutos": 20, "descricao": "Via principal", "selecionada": true}
+      ]
+    }
+  ]
+}
