@@ -10,10 +10,10 @@
   "tolerancia_km_mais": 0.0,
   "tolerancia_minutos_mais": 0,
   "retencao_arquivos_dias": 90,
-  "modelo_visao": "claude-sonnet-4-5",
+  "modelo_visao": "claude-sonnet-4-6",
   "anthropic_max_tokens": 8000,
   "visao_max_paginas": 4,
-  "visao_largura_max_px": 1600,
+  "visao_largura_max_px": 1568,
   "fuso_horario": "America/Bahia",
   "titulo_sistema": "Auditoria de Fichas de Remoção — SESAB",
   "pbkdf2_iteracoes": 600000

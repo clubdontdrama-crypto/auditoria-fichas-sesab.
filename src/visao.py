@@ -8,6 +8,7 @@ o campo com um palpite.
 from __future__ import annotations
 
 import base64
+import gc
 import json
 import logging
 import re
@@ -15,7 +16,9 @@ from typing import Any
 
 import requests
 
+from src.config import MODELO_VISAO_PADRAO
 from src.modelos import ficha_vazia
+from src.pdf_imagens import EnvioDocumento, preparar_envio
 from src.texto import parse_km, parse_minutos
 
 logger = logging.getLogger("auditoria.visao")
@@ -23,7 +26,7 @@ logger = logging.getLogger("auditoria.visao")
 URL_MESSAGES = "https://api.anthropic.com/v1/messages"
 
 PROMPT_FICHA = """Você lê fichas de remoção / BDV de ambulância da SESAB (Bahia), Brasil.
-Extraia somente o que estiver visível na imagem. NUNCA invente nome, idade, unidade, data, horário, KM, carimbo ou justificativa.
+Extraia somente o que estiver visível no PDF ou na imagem. NUNCA invente nome, idade, unidade, data, horário, KM, carimbo ou justificativa.
 Quando o campo estiver ausente, rasurado ou ilegível, use null e inclua o caminho do campo em "campos_incertos".
 Responda APENAS com um objeto JSON, sem markdown e sem texto fora do JSON.
 
@@ -66,7 +69,7 @@ Regras:
 - carimbo legivel e outro_profissional são true, false ou null. true em outro_profissional significa carimbo de enfermeiro ou outro profissional no campo do médico.
 - email_autorizacao_sesab é true somente se houver e-mail da SESAB autorizando, visível ou indicado como anexo.
 - justificativa vazia e legível como "não há texto" deve ser null, e NÃO entra em campos_incertos.
-- Se a imagem e o texto extraído discordarem, prevalece a imagem.
+- Leia apenas o que está na página. Não complete dados com conhecimento externo.
 """
 
 PROMPT_REFERENCIA = """Extraia da ficha de referência da SESAB apenas estes campos, sem inventar.
@@ -78,6 +81,47 @@ Use null quando ilegível ou ausente. Idade é texto, como escrita. Não complet
 
 class VisaoError(RuntimeError):
     """Falha ao falar com a API ou ao interpretar a resposta, sem dados clínicos."""
+
+    def __init__(self, mensagem: str, status: int | None = None) -> None:
+        super().__init__(mensagem)
+        self.status = status
+
+
+def mensagem_falha_api(status: int) -> str:
+    """Texto em português para o TARM. Não inclui o corpo cru da API."""
+
+    if status in (401, 403):
+        return (
+            f"A chave da API Anthropic foi recusada ({status}). "
+            "Confira se ANTHROPIC_API_KEY é válida e está autorizada."
+        )
+    if status == 400:
+        return (
+            "A API Anthropic recusou o arquivo ou o modelo (400). "
+            "Verifique se o PDF ou a foto está íntegro e se o modelo de visão aceita PDF e imagem."
+        )
+    if status == 404:
+        return (
+            "O modelo de visão configurado não existe ou foi aposentado (404). "
+            f"Use um modelo Claude atual com visão, como {MODELO_VISAO_PADRAO}."
+        )
+    if status == 413:
+        return (
+            "O arquivo é grande demais para a API (413). "
+            "Envie um PDF menor ou uma foto da ficha."
+        )
+    if status in (429, 529):
+        return (
+            f"A API Anthropic atingiu o limite de pedidos ({status}). Aguarde um pouco e tente de novo."
+        )
+    if status in (408, 504):
+        return "A API Anthropic demorou demais para responder. Tente de novo."
+    if status >= 500:
+        return "A API Anthropic está indisponível no momento. Tente de novo em alguns minutos."
+    return (
+        f"A API Anthropic devolveu o erro {status}. Nada foi gravado. "
+        "Tente de novo ou preencha a ficha à mão."
+    )
 
 
 def sanitizar_mensagem(texto: str) -> str:
@@ -322,11 +366,23 @@ def _chamar_modelo(
             },
             timeout=120,
         )
+    except requests.Timeout as exc:
+        raise VisaoError(
+            "A leitura excedeu o tempo limite da API. Tente de novo ou envie uma ficha menor.",
+            status=408,
+        ) from exc
+    except requests.ConnectionError as exc:
+        raise VisaoError(
+            "Não foi possível conectar à API Anthropic. Verifique a rede e tente de novo."
+        ) from exc
     except requests.RequestException as exc:
-        raise VisaoError("Não foi possível contactar a API de visão. Tente de novo ou use o modo manual.") from exc
+        raise VisaoError("Erro de rede ao contactar a API Anthropic. Tente de novo.") from exc
+    finally:
+        conteudo.clear()
+        gc.collect()
     if resposta.status_code >= 400:
         logger.info("anthropic status=%s", resposta.status_code)
-        raise VisaoError(sanitizar_mensagem(getattr(resposta, "text", "") or "erro na API de visão"))
+        raise VisaoError(mensagem_falha_api(resposta.status_code), status=resposta.status_code)
     logger.info("anthropic status=%s", resposta.status_code)
     try:
         payload = resposta.json()
@@ -363,6 +419,94 @@ def _conteudo_imagens(imagens: list[tuple[bytes, str]], texto_pdf: str, prompt: 
         )
     conteudo.append({"type": "text", "text": aviso})
     return conteudo
+
+
+def montar_conteudo(envio: EnvioDocumento, prompt: str) -> list[dict[str, Any]]:
+    """PDF nativo vira bloco document. Foto ou fallback vira JPEG em base64."""
+
+    conteudo: list[dict[str, Any]] = []
+    if envio.modo == "pdf":
+        if not envio.pdf:
+            raise VisaoError("O PDF da ficha está vazio.")
+        codificado = base64.standard_b64encode(envio.pdf)
+        conteudo.append(
+            {
+                "type": "document",
+                "source": {
+                    "type": "base64",
+                    "media_type": "application/pdf",
+                    "data": codificado.decode("ascii"),
+                },
+            }
+        )
+        del codificado
+    else:
+        if not envio.imagens:
+            raise VisaoError("Nenhuma imagem da ficha para enviar.")
+        for dados, media in envio.imagens:
+            codificado = base64.standard_b64encode(dados)
+            conteudo.append(
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": media,
+                        "data": codificado.decode("ascii"),
+                    },
+                }
+            )
+            del codificado
+    conteudo.append({"type": "text", "text": prompt})
+    return conteudo
+
+
+def ler_arquivo_por_visao(
+    dados: bytes,
+    nome: str,
+    modelo: str,
+    api_key: str,
+    max_tokens: int,
+    *,
+    max_paginas: int = 4,
+    lado_max_imagem: int = 1568,
+    session: Any | None = None,
+    referencia: bool = False,
+) -> dict[str, Any]:
+    """Lê a ficha ou a referência. PDF vai nativo; foto já vem redimensionada.
+
+    Se a API recusar o PDF (400), tenta uma vez o fallback em JPEG de baixa
+    resolução. Outros erros (chave, limite, rede, tempo) não rasterizam.
+    """
+
+    prompt = PROMPT_REFERENCIA if referencia else PROMPT_FICHA
+    normalizar = normalizar_referencia if referencia else normalizar_ficha
+    envio = preparar_envio(
+        dados,
+        nome,
+        max_paginas,
+        lado_max_imagem=lado_max_imagem,
+    )
+    try:
+        texto = _chamar_modelo(montar_conteudo(envio, prompt), modelo, api_key, max_tokens, session)
+    except VisaoError as exc:
+        if envio.modo != "pdf" or exc.status != 400:
+            raise
+        envio = preparar_envio(
+            dados,
+            nome,
+            max_paginas,
+            lado_max_imagem=lado_max_imagem,
+            forcar_imagem=True,
+        )
+        texto = _chamar_modelo(montar_conteudo(envio, prompt), modelo, api_key, max_tokens, session)
+    finally:
+        envio.imagens.clear()
+        envio.pdf = None
+        gc.collect()
+    try:
+        return normalizar(extrair_json(texto))
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise VisaoError("A resposta do modelo não era um JSON utilizável. Nada foi inventado.") from exc
 
 
 def ler_ficha_por_visao(

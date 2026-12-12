@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import gc
 import logging
 from typing import Any
 
@@ -23,7 +24,7 @@ from src.exemplos import carregar_pacote
 from src.exportacao import gerar_pdf_parecer
 from src.leitura_local import ler_texto_local
 from src.lgpd import gravar_upload
-from src.pdf_imagens import LeituraArquivoError, preparar_documento, texto_de_pdf
+from src.pdf_imagens import LeituraArquivoError, texto_de_pdf
 from src.rotas import (
     RotasError,
     calcular_trecho,
@@ -34,17 +35,37 @@ from src.rotas import (
 )
 from src.tempo import agora_iso
 from src.texto import parse_km, parse_minutos
-from src.visao import VisaoError, ler_ficha_por_visao, ler_referencia_por_visao
+from src.visao import VisaoError, ler_arquivo_por_visao
 from ui.formulario import aplicar_ficha, garantir_auditoria, ler_ficha, render_formulario
 from ui.lgpd_texto import TEXTO_LGPD
 
 logger = logging.getLogger("auditoria.ui")
+
+# pdfplumber num PDF escaneado grande, no mesmo rerun do clique, estourava a RAM.
+_LIMITE_TEXTO_LOCAL = 1_500_000
 
 TRECHOS_UI = (
     ("base_origem", "1. Base × Origem"),
     ("origem_destino", "2. Origem × Destino"),
     ("destino_base", "3. Destino × Base"),
 )
+
+
+def _guardar_bytes(chave: str, arquivo: Any) -> bytes:
+    """Guarda o upload uma vez. Um rerun seguinte reusa o mesmo buffer."""
+
+    tamanho = int(getattr(arquivo, "size", 0) or 0)
+    guardado = st.session_state.get(chave)
+    if (
+        isinstance(guardado, tuple)
+        and len(guardado) == 2
+        and guardado[0] == getattr(arquivo, "name", "")
+        and len(guardado[1]) == tamanho
+    ):
+        return guardado[1]
+    dados = arquivo.getvalue()
+    st.session_state[chave] = (getattr(arquivo, "name", "arquivo"), dados)
+    return dados
 
 
 def _carregar_exemplo(nome: str) -> None:
@@ -158,14 +179,16 @@ def render(config: dict[str, Any]) -> None:
 
 
 def _secao_documentos(config: dict[str, Any]) -> None:
+    aviso = st.session_state.pop("_aviso_leitura", None)
+    if aviso:
+        st.warning(aviso)
     st.subheader("1. Ficha e referência da SESAB")
     arquivo = st.file_uploader(
         "Ficha / BDV (PDF, JPG ou PNG)",
         type=["pdf", "jpg", "jpeg", "png"],
         key="w_arquivo",
     )
-    if arquivo is not None:
-        st.session_state["_bytes_ficha"] = (arquivo.name, arquivo.getvalue())
+    dados_ficha = _guardar_bytes("_bytes_ficha", arquivo) if arquivo is not None else None
     with st.expander("Aviso de LGPD antes da leitura automática", expanded=not obter_segredo("ANTHROPIC_API_KEY")):
         st.markdown(TEXTO_LGPD)
     confirmou = st.checkbox(
@@ -187,9 +210,15 @@ def _secao_documentos(config: dict[str, Any]) -> None:
             "ANTHROPIC_API_KEY ainda não está configurada. Use os exemplos ou preencha à mão. "
             "O painel inteiro funciona sem a chave."
         )
-    if arquivo is not None and arquivo.type == "application/pdf":
+    if (
+        dados_ficha
+        and arquivo is not None
+        and getattr(arquivo, "type", "") == "application/pdf"
+        and not ler
+        and len(dados_ficha) <= _LIMITE_TEXTO_LOCAL
+    ):
         try:
-            texto = texto_de_pdf(arquivo.getvalue())
+            texto = texto_de_pdf(dados_ficha)
         except Exception:
             texto = ""
         if texto.strip():
@@ -235,87 +264,115 @@ def _ler_arquivo(arquivo: Any, confirmou: bool, config: dict[str, Any], referenc
     if arquivo is None:
         st.error("Envie um PDF, JPG ou PNG.")
         return
-    if getattr(arquivo, "size", 0) > 20 * 1024 * 1024:
-        st.error("O arquivo passa de 20 MB.")
+    if int(getattr(arquivo, "size", 0) or 0) > 20 * 1024 * 1024:
+        st.error("O arquivo passa de 20 MB. Envie um PDF ou uma foto menor.")
         return
-    dados = arquivo.getvalue()
-    nome = arquivo.name
-    try:
-        if confirmou and obter_segredo("ANTHROPIC_API_KEY"):
-            imagens, texto = preparar_documento(
-                dados,
-                nome,
-                int(config.get("visao_max_paginas", 4)),
-                int(config.get("visao_largura_max_px", 1600)),
+    chave = "_bytes_ref" if referencia else "_bytes_ficha"
+    dados = _guardar_bytes(chave, arquivo)
+    nome = getattr(arquivo, "name", None) or "ficha"
+    usa_api = bool(confirmou and obter_segredo("ANTHROPIC_API_KEY"))
+    if usa_api:
+        aviso = "Lendo a referência com a API. Aguarde…" if referencia else "Lendo a ficha com a API. Aguarde…"
+    else:
+        aviso = "Lendo o texto do arquivo…"
+    with st.spinner(aviso):
+        try:
+            _ler_conteudo(dados, nome, confirmou, config, referencia)
+        except (VisaoError, LeituraArquivoError, ValueError) as exc:
+            st.error(str(exc))
+        except Exception:
+            logger.error("falha na leitura tipo=%s", "referencia" if referencia else "ficha")
+            st.error(
+                "Não foi possível concluir a leitura. Nada da ficha foi gravado. "
+                "Tente de novo ou preencha à mão."
             )
-            if referencia:
-                lido = ler_referencia_por_visao(
-                    imagens,
-                    texto,
-                    config["modelo_visao"],
-                    obter_segredo("ANTHROPIC_API_KEY"),
-                    int(config["anthropic_max_tokens"]),
-                )
-                st.session_state.referencia = lido
-                st.success("Referência lida. Confira os quatro campos abaixo antes de auditar.")
-            else:
-                lido = ler_ficha_por_visao(
-                    imagens,
-                    texto,
-                    config["modelo_visao"],
-                    obter_segredo("ANTHROPIC_API_KEY"),
-                    int(config["anthropic_max_tokens"]),
-                )
-                st.session_state.ficha_extraida = copy.deepcopy(lido)
-                st.session_state.nome_arquivo = nome
-                st.session_state.texto_pdf = texto
-                st.session_state.resultado = None
-                aplicar_ficha(lido)
-                st.rerun()
-            return
-        if confirmou and not obter_segredo("ANTHROPIC_API_KEY"):
-            st.error("Você confirmou o envio, mas ANTHROPIC_API_KEY não está configurada.")
-            return
-        texto = ""
-        if nome.lower().endswith(".pdf"):
-            texto = texto_de_pdf(dados)
-        if not texto.strip():
-            st.warning(
-                "Este arquivo não tem texto embutido. Sem a leitura por visão, preencha a ficha à mão "
-                "ou confirme o aviso de LGPD depois de configurar a chave."
+        finally:
+            gc.collect()
+
+
+def _ler_conteudo(
+    dados: bytes,
+    nome: str,
+    confirmou: bool,
+    config: dict[str, Any],
+    referencia: bool,
+) -> None:
+    if confirmou and obter_segredo("ANTHROPIC_API_KEY"):
+        lado = min(int(config.get("visao_largura_max_px", 1568)), 1568)
+        lido = ler_arquivo_por_visao(
+            dados,
+            nome,
+            config["modelo_visao"],
+            obter_segredo("ANTHROPIC_API_KEY"),
+            int(config["anthropic_max_tokens"]),
+            max_paginas=int(config.get("visao_max_paginas", 4)),
+            lado_max_imagem=lado,
+            referencia=referencia,
+        )
+        if referencia:
+            st.session_state.referencia = lido
+            st.success("Referência lida. Confira os quatro campos abaixo antes de auditar.")
+        else:
+            st.session_state.ficha_extraida = copy.deepcopy(lido)
+            st.session_state.nome_arquivo = nome
+            st.session_state.texto_pdf = ""
+            st.session_state.resultado = None
+            aplicar_ficha(lido)
+            st.rerun()
+        return
+    if confirmou and not obter_segredo("ANTHROPIC_API_KEY"):
+        st.error("Você confirmou o envio, mas ANTHROPIC_API_KEY não está configurada.")
+        return
+    texto = ""
+    if nome.lower().endswith(".pdf"):
+        if len(dados) > _LIMITE_TEXTO_LOCAL:
+            st.session_state["_aviso_leitura"] = (
+                "Este PDF é grande para extrair o texto neste servidor. "
+                "Confirme o aviso de LGPD para enviar o arquivo direto à API, ou preencha a ficha à mão."
             )
             if not referencia:
                 from src.modelos import ficha_vazia
 
-                st.session_state.ficha_extraida = ficha_vazia()
+                vazia = ficha_vazia()
+                st.session_state.ficha_extraida = vazia
                 st.session_state.nome_arquivo = nome
                 st.session_state.resultado = None
-                aplicar_ficha(ficha_vazia())
+                aplicar_ficha(vazia)
                 st.rerun()
             return
-        pacote = ler_texto_local(texto)
-        if referencia:
-            if pacote.get("referencia"):
-                st.session_state.referencia = pacote["referencia"]
-                st.success("Referência lida do texto do PDF, sem usar a API.")
-            else:
-                st.info("O PDF não trouxe referência estruturada. Preencha os quatro campos à mão.")
-            return
-        st.session_state.ficha_extraida = copy.deepcopy(pacote["ficha"])
-        st.session_state.nome_arquivo = nome
-        st.session_state.texto_pdf = texto
-        st.session_state.resultado = None
-        if pacote.get("referencia") and not st.session_state.referencia:
+        texto = texto_de_pdf(dados)
+    if not texto.strip():
+        st.warning(
+            "Este arquivo não tem texto embutido. Sem a leitura por visão, preencha a ficha à mão "
+            "ou confirme o aviso de LGPD depois de configurar a chave."
+        )
+        if not referencia:
+            from src.modelos import ficha_vazia
+
+            st.session_state.ficha_extraida = ficha_vazia()
+            st.session_state.nome_arquivo = nome
+            st.session_state.resultado = None
+            aplicar_ficha(ficha_vazia())
+            st.rerun()
+        return
+    pacote = ler_texto_local(texto)
+    if referencia:
+        if pacote.get("referencia"):
             st.session_state.referencia = pacote["referencia"]
-        if pacote.get("rotas"):
-            st.session_state.rotas = pacote["rotas"]
-        aplicar_ficha(pacote["ficha"])
-        st.rerun()
-    except (VisaoError, LeituraArquivoError, ValueError) as exc:
-        st.error(str(exc))
-    except Exception:
-        logger.error("falha na leitura tipo=%s", "referencia" if referencia else "ficha")
-        st.error("Não foi possível ler o arquivo. Nenhum dado da ficha foi gravado no log.")
+            st.success("Referência lida do texto do PDF, sem usar a API.")
+        else:
+            st.info("O PDF não trouxe referência estruturada. Preencha os quatro campos à mão.")
+        return
+    st.session_state.ficha_extraida = copy.deepcopy(pacote["ficha"])
+    st.session_state.nome_arquivo = nome
+    st.session_state.texto_pdf = texto
+    st.session_state.resultado = None
+    if pacote.get("referencia") and not st.session_state.referencia:
+        st.session_state.referencia = pacote["referencia"]
+    if pacote.get("rotas"):
+        st.session_state.rotas = pacote["rotas"]
+    aplicar_ficha(pacote["ficha"])
+    st.rerun()
 
 
 def _bloco_referencia(config: dict[str, Any]) -> None:
@@ -372,7 +429,7 @@ def _bloco_referencia(config: dict[str, Any]) -> None:
         key="w_arquivo_ref",
     )
     if segundo is not None:
-        st.session_state["_bytes_ref"] = (segundo.name, segundo.getvalue())
+        _guardar_bytes("_bytes_ref", segundo)
     if st.button("Ler documento de referência"):
         _ler_arquivo(segundo, st.session_state.get("w_lgpd", False), config, referencia=True)
 

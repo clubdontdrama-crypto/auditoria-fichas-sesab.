@@ -31,12 +31,12 @@ Edite o arquivo `.env` na pasta do projeto:
 
 ```text
 ANTHROPIC_API_KEY=sua_chave
-MODELO_VISAO=claude-sonnet-4-5
+MODELO_VISAO=claude-sonnet-4-6
 GOOGLE_MAPS_API_KEY=sua_chave
 ```
 
 - `ANTHROPIC_API_KEY`: API Messages com visão. Sem ela, o painel segue em modo demonstração e digitação manual.
-- `MODELO_VISAO`: opcional. Se estiver preenchida, prevalece sobre `config.json`.
+- `MODELO_VISAO`: opcional. Se estiver preenchida, prevalece sobre `config.json`. O id antigo `claude-sonnet-4-5` foi aposentado na API; o painel usa `claude-sonnet-4-6`.
 - `GOOGLE_MAPS_API_KEY`: habilite **Routes API** (`computeRoutes`) e **Places API (New)**. Sem ela, use o link do Maps e o modo manual.
 
 Reinicie o `rodar_windows.bat` depois de salvar o `.env`.
@@ -83,7 +83,7 @@ O SQLite fica na pasta `data/` (ou em `AUDITORIA_DATA_DIR`). No Streamlit Commun
 ```toml
 ANTHROPIC_API_KEY = "..."
 GOOGLE_MAPS_API_KEY = "..."
-MODELO_VISAO = "claude-sonnet-4-5"
+MODELO_VISAO = "claude-sonnet-4-6"
 ```
 
 4. O `requirements.txt` já lista as dependências. Não há pacote de sistema: o PDF não depende de Poppler.
@@ -92,7 +92,7 @@ MODELO_VISAO = "claude-sonnet-4-5"
 
 1. No Render, crie um **Web Service** com runtime **Docker**. O `render.yaml` já descreve esse serviço (`plan: free`).
 2. O `Dockerfile` escuta em `${PORT:-8501}`. O Render injeta `PORT` (por exemplo `10000`) e o processo usa esse valor.
-3. Variáveis: `ANTHROPIC_API_KEY`, `GOOGLE_MAPS_API_KEY` e, se quiser, `MODELO_VISAO`.
+3. Variáveis: `ANTHROPIC_API_KEY`, `GOOGLE_MAPS_API_KEY` e, se quiser, `MODELO_VISAO` (padrão `claude-sonnet-4-6`, com PDF e visão). O PDF segue inteiro para a API; o servidor não renderiza as páginas.
 4. O plano gratuito não tem disco persistente. O banco volta ao estado inicial a cada deploy. Para guardar as auditorias, use um plano com disco em `/app/data` e `AUDITORIA_DATA_DIR=/app/data`.
 
 No Railway, o `Procfile` também usa `$PORT`. O mesmo aviso de disco vale se o volume não estiver montado.

@@ -15,6 +15,16 @@ from typing import Any
 RAIZ = Path(__file__).resolve().parents[1]
 CAMINHO_CONFIG = RAIZ / "config.json"
 
+# claude-sonnet-4-5 (e o snapshot 20250929) foi aposentado na API em 30/11/2026.
+# claude-sonnet-4-6 segue ativo e lê PDF nativo e imagem.
+MODELO_VISAO_PADRAO = "claude-sonnet-4-6"
+MODELOS_VISAO_APOSENTADOS = frozenset(
+    {
+        "claude-sonnet-4-5",
+        "claude-sonnet-4-5-20250929",
+    }
+)
+
 # Valores usados quando o config.json não traz a chave.
 # Tolerâncias padrão: 0,5 km a menos e 0 km a mais; permanência de 30 minutos.
 PADRAO: dict[str, Any] = {
@@ -29,10 +39,10 @@ PADRAO: dict[str, Any] = {
     "tolerancia_km_mais": 0.0,
     "tolerancia_minutos_mais": 0,
     "retencao_arquivos_dias": 90,
-    "modelo_visao": "claude-sonnet-4-5",
+    "modelo_visao": MODELO_VISAO_PADRAO,
     "anthropic_max_tokens": 8000,
     "visao_max_paginas": 4,
-    "visao_largura_max_px": 1600,
+    "visao_largura_max_px": 1568,
     "fuso_horario": "America/Bahia",
     "titulo_sistema": "Auditoria de Fichas de Remoção — SESAB",
     "pbkdf2_iteracoes": 600_000,
@@ -79,6 +89,8 @@ def carregar_config(caminho: Path | None = None) -> dict[str, Any]:
     modelo = os.environ.get("MODELO_VISAO", "").strip()
     if modelo:
         config["modelo_visao"] = modelo
+    if str(config.get("modelo_visao") or "").strip() in MODELOS_VISAO_APOSENTADOS:
+        config["modelo_visao"] = MODELO_VISAO_PADRAO
     return config
 
 
