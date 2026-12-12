@@ -1,0 +1,20 @@
+[server]
+headless = false
+port = 8501
+maxUploadSize = 25
+enableXsrfProtection = true
+enableCORS = true
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#0B6E4F"
+backgroundColor = "#F4F7F5"
+secondaryBackgroundColor = "#E6F0EA"
+textColor = "#1C2833"
+font = "sans serif"
+
+[client]
+toolbarMode = "minimal"

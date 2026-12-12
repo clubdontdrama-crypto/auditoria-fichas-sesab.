@@ -1,0 +1,17 @@
+# Blueprint opcional do Render. Plano gratuito, imagem definida pelo Dockerfile.
+# Nesse plano o disco é efêmero: o SQLite volta ao estado inicial a cada deploy.
+services:
+  - type: web
+    name: auditoria-fichas-sesab
+    runtime: docker
+    plan: free
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: AUDITORIA_DATA_DIR
+        value: /app/data
+      - key: MODELO_VISAO
+        value: claude-sonnet-4-5
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
