@@ -35,9 +35,9 @@ MODELOS_GEMINI_APOSENTADOS = frozenset({"gemini-2.5-flash"})
 PADRAO: dict[str, Any] = {
     "base_padrao": {
         "nome": "GAMA LAURO DE FREITAS",
-        "endereco": "",
-        "latitude": -12.8944,
-        "longitude": -38.3277,
+        "endereco": "Delfin Complexo Médico - Rua das Pitangueiras - Jardim Aeroporto, Lauro de Freitas - Bahia",
+        "latitude": -12.8935,
+        "longitude": -38.327,
     },
     "permanencia_max_minutos": 30,
     "tolerancia_km_menos": 0.5,

@@ -41,6 +41,8 @@ Formato obrigatório:
   "idade": null,
   "unidade_origem": null,
   "unidade_destino": null,
+  "endereco_origem": null,
+  "endereco_destino": null,
   "datas": [],
   "viatura": null,
   "equipe": null,
@@ -67,6 +69,7 @@ Formato obrigatório:
 }
 
 Regras:
+- endereco_origem e endereco_destino são o endereço de rua como está escrito (logradouro, bairro, cidade). Se a ficha só trouxer o nome da unidade, repita esse nome. Não invente rua.
 - idade é texto, exatamente como escrita (não converta "67 anos" para 67 se a ficha trouxer as duas palavras).
 - datas: liste cada data como está escrita na ficha, mesmo incompleta. Não complete o ano.
 - horários do BDV: use "dd/mm/aaaa HH:MM" somente se cada dígito estiver legível. Se o ano tiver dois dígitos, NÃO expanda para quatro; deixe o horário null, coloque o texto cru em datas e cite o campo em campos_incertos.
@@ -294,7 +297,15 @@ def normalizar_ficha(bruto: Any) -> dict[str, Any]:
         ficha["campos_incertos"] = ["resposta_modelo"]
         return ficha
 
-    for chave in ("paciente", "unidade_origem", "unidade_destino", "viatura", "equipe"):
+    for chave in (
+        "paciente",
+        "unidade_origem",
+        "unidade_destino",
+        "endereco_origem",
+        "endereco_destino",
+        "viatura",
+        "equipe",
+    ):
         if chave not in bruto:
             _lembrar(incertos, chave)
             continue

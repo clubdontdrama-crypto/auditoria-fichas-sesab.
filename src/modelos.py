@@ -47,6 +47,8 @@ def ficha_vazia() -> dict[str, Any]:
         "idade": None,
         "unidade_origem": None,
         "unidade_destino": None,
+        "endereco_origem": None,
+        "endereco_destino": None,
         "datas": [],
         "viatura": None,
         "equipe": None,
@@ -92,6 +94,8 @@ class FichaRemocao:
     idade: str | None = None
     unidade_origem: str | None = None
     unidade_destino: str | None = None
+    endereco_origem: str | None = None
+    endereco_destino: str | None = None
     datas: list[str] = field(default_factory=list)
     viatura: str | None = None
     equipe: str | None = None
@@ -221,6 +225,8 @@ def ficha_de_dict(dados: dict[str, Any] | None) -> FichaRemocao:
         idade=_texto(bruto.get("idade")),
         unidade_origem=_texto(bruto.get("unidade_origem")),
         unidade_destino=_texto(bruto.get("unidade_destino")),
+        endereco_origem=_texto(bruto.get("endereco_origem")),
+        endereco_destino=_texto(bruto.get("endereco_destino")),
         datas=datas,
         viatura=_texto(bruto.get("viatura")),
         equipe=_texto(bruto.get("equipe")),
@@ -264,6 +270,8 @@ def ficha_para_dict(ficha: FichaRemocao) -> dict[str, Any]:
         "idade": ficha.idade,
         "unidade_origem": ficha.unidade_origem,
         "unidade_destino": ficha.unidade_destino,
+        "endereco_origem": ficha.endereco_origem,
+        "endereco_destino": ficha.endereco_destino,
         "datas": list(ficha.datas),
         "viatura": ficha.viatura,
         "equipe": ficha.equipe,

@@ -11,6 +11,12 @@ import pandas as pd
 import streamlit as st
 
 from src.auditoria import executar_auditoria
+from src.pipeline import (
+    auditar_ficha_completa,
+    calcular_tres_trechos,
+    montar_panorama,
+    pares_de_endereco,
+)
 from src.config import diretorio_dados, obter_segredo
 from src.db import (
     listar_referencias,
@@ -160,6 +166,7 @@ def _auditar(config: dict[str, Any]) -> dict[str, Any] | None:
     resultado = executar_auditoria(ficha, rotas, referencia, config)
     st.session_state.resultado = resultado
     st.session_state.ficha_revisada = ficha
+    st.session_state.panorama = montar_panorama(ficha, st.session_state.rotas, config)
     return resultado
 
 
@@ -199,16 +206,24 @@ def render(config: dict[str, Any]) -> None:
     info = _info_leitura(config)
     st.header("Nova auditoria")
     st.write(
-        "Leia a ficha, confira os campos marcados, calcule os três trechos e audite. "
-        f"Nada é enviado para {_frase_destino(info)} sem o seu aviso de LGPD."
+        "Envie a ficha e confirme a LGPD. Um clique lê a ficha, calcula as três rotas e audita. "
+        f"Nada é enviado para {_frase_destino(info)} sem essa confirmação."
     )
     _secao_documentos(config, info)
-    st.divider()
-    render_formulario()
-    st.divider()
-    _secao_rotas(config)
-    st.divider()
-    _secao_resultado(config)
+    tem_resultado = bool(st.session_state.get("resultado"))
+    if tem_resultado:
+        _painel_resultado(config)
+    with st.expander("Revisar ou editar campos manualmente", expanded=not tem_resultado):
+        render_formulario(mostrar_enderecos=not tem_resultado)
+        st.divider()
+        _secao_rotas(config)
+        colunas = st.columns(2)
+        with colunas[0]:
+            if st.button("Recalcular rotas e reauditar", width="stretch"):
+                _recalcular_e_auditar(config)
+        with colunas[1]:
+            if st.button("Reauditar com os campos da tela", width="stretch"):
+                _auditar(config)
 
 
 def _secao_documentos(config: dict[str, Any], info: ProvedorLeitura) -> None:
@@ -229,21 +244,20 @@ def _secao_documentos(config: dict[str, Any], info: ProvedorLeitura) -> None:
     with st.expander("Aviso de LGPD antes da leitura automática", expanded=not info.api_key):
         st.markdown(texto_lgpd(info.provedor))
     confirmou = st.checkbox(_rotulo_lgpd(info), key="w_lgpd")
-    colunas = st.columns(4)
+    auditar_auto = st.button("Auditar ficha automaticamente", type="primary", width="stretch")
+    colunas = st.columns(3)
     with colunas[0]:
-        ler = st.button("Ler ficha com a API", type="primary", width="stretch")
-    with colunas[1]:
         st.button("Exemplo sem glosa", width="stretch", on_click=_carregar_exemplo, args=("ficha_correta.json",))
-    with colunas[2]:
+    with colunas[1]:
         st.button("Exemplo com erros", width="stretch", on_click=_carregar_exemplo, args=("ficha_com_erros.json",))
-    with colunas[3]:
+    with colunas[2]:
         st.button("Limpar formulário", width="stretch", on_click=_carregar_em_branco)
 
     if (
         dados_ficha
         and arquivo is not None
         and getattr(arquivo, "type", "") == "application/pdf"
-        and not ler
+        and not auditar_auto
         and len(dados_ficha) <= _LIMITE_TEXTO_LOCAL
     ):
         try:
@@ -253,8 +267,19 @@ def _secao_documentos(config: dict[str, Any], info: ProvedorLeitura) -> None:
         if texto.strip():
             with st.expander("Texto extraído do PDF neste computador (não sai daqui se você não confirmar a LGPD)"):
                 st.text(texto[:8000])
-    if ler:
-        _ler_arquivo(arquivo, confirmou, config, referencia=False)
+    assinatura = ""
+    if arquivo is not None:
+        assinatura = f"{getattr(arquivo, 'name', '')}:{getattr(arquivo, 'size', 0)}"
+    if auditar_auto:
+        _auditar_automatico(arquivo, confirmou, config, info)
+    elif (
+        confirmou
+        and info.api_key
+        and arquivo is not None
+        and assinatura
+        and st.session_state.get("_pipeline_feito") != assinatura
+    ):
+        _auditar_automatico(arquivo, confirmou, config, info)
 
     st.markdown("**Referência da SESAB para a regra R4**")
     _bloco_referencia(config, info)
@@ -284,6 +309,8 @@ def _carregar_em_branco() -> None:
     st.session_state.coords = {}
     st.session_state.pop("_bytes_ficha", None)
     st.session_state.pop("_bytes_ref", None)
+    st.session_state.pop("_pipeline_feito", None)
+    st.session_state.pop("panorama", None)
     aplicar_ficha(vazia)
     for chave, _rotulo in TRECHOS_UI:
         st.session_state.pop(f"w_rota_{chave}", None)
@@ -471,6 +498,14 @@ def _bloco_referencia(config: dict[str, Any], info: ProvedorLeitura) -> None:
 
 
 def _secao_rotas(config: dict[str, Any]) -> None:
+    pendentes = st.session_state.pop("_enderecos_pendentes", None)
+    if isinstance(pendentes, dict):
+        for chave, par in pendentes.items():
+            if not isinstance(par, tuple) or len(par) != 2:
+                continue
+            st.session_state[f"w_end_o_{chave}"] = par[0]
+            st.session_state[f"w_end_d_{chave}"] = par[1]
+            st.session_state.pop(f"w_rota_{chave}", None)
     st.subheader("2. Rotas dos três trechos")
     if obter_segredo("GOOGLE_MAPS_API_KEY"):
         st.caption(
@@ -659,20 +694,121 @@ def _mostrar_opcoes(trecho: str) -> None:
     st.caption(f"Fonte: {fonte}. Registrado em {rota.get('calculado_em') or '—'}.")
 
 
-def _secao_resultado(config: dict[str, Any]) -> None:
-    st.subheader("3. Auditar e salvar")
-    if st.button("Auditar ficha", type="primary"):
-        _auditar(config)
+def _auditar_automatico(arquivo: Any, confirmou: bool, config: dict[str, Any], info: ProvedorLeitura) -> None:
+    if arquivo is None:
+        st.error("Envie um PDF, JPG ou PNG.")
+        return
+    if not confirmou:
+        st.error("Confirme o aviso de LGPD antes de auditar automaticamente.")
+        return
+    if not info.api_key:
+        st.error(info.erro or "Configure GEMINI_API_KEY ou ANTHROPIC_API_KEY para a leitura automática.")
+        return
+    if int(getattr(arquivo, "size", 0) or 0) > 20 * 1024 * 1024:
+        st.error("O arquivo passa de 20 MB. Envie um PDF ou uma foto menor.")
+        return
+    assinatura = f"{getattr(arquivo, 'name', '')}:{getattr(arquivo, 'size', 0)}"
+    dados = _guardar_bytes("_bytes_ficha", arquivo)
+    nome = getattr(arquivo, "name", None) or "ficha"
+    try:
+        with st.status("Auditando a ficha…", expanded=True) as status:
+            st.write("Passo 1: lendo a ficha")
+            lido = ler_arquivo_por_visao(
+                dados,
+                nome,
+                info.modelo,
+                info.api_key,
+                int(config["anthropic_max_tokens"]),
+                max_paginas=int(config.get("visao_max_paginas", 4)),
+                lado_max_imagem=min(int(config.get("visao_largura_max_px", 1568)), 1568),
+                referencia=False,
+                provedor=info.provedor,
+            )
+            st.write("Passo 2: calculando as rotas dos três trechos")
+            rotas = calcular_tres_trechos(lido, config, obter_segredo("GOOGLE_MAPS_API_KEY"))
+            st.write("Passo 3: rodando as regras R1 a R9")
+            resultado = executar_auditoria(lido, rotas, st.session_state.get("referencia"), config)
+            panorama = montar_panorama(lido, rotas, config)
+            status.update(label="Auditoria concluída", state="complete", expanded=False)
+    except (VisaoError, LeituraArquivoError, ValueError) as exc:
+        st.session_state["_pipeline_feito"] = assinatura
+        st.error(str(exc))
+        return
+    except Exception:
+        logger.error("falha na auditoria automatica")
+        st.session_state["_pipeline_feito"] = assinatura
+        st.error(
+            "Não foi possível concluir a auditoria automática. Nada da ficha foi gravado. "
+            "Tente de novo ou preencha à mão."
+        )
+        return
+    st.session_state.ficha_extraida = copy.deepcopy(lido)
+    st.session_state.ficha_revisada = copy.deepcopy(lido)
+    st.session_state.nome_arquivo = nome
+    st.session_state.texto_pdf = ""
+    st.session_state.rotas = rotas
+    st.session_state.resultado = resultado
+    st.session_state.panorama = panorama
+    st.session_state["_pipeline_feito"] = assinatura
+    st.session_state["_enderecos_pendentes"] = pares_de_endereco(lido, config)
+    aplicar_ficha(lido)
+    st.rerun()
+
+
+def _recalcular_e_auditar(config: dict[str, Any]) -> None:
+    ficha, erros_formulario = ler_ficha()
+    if erros_formulario:
+        for mensagem in erros_formulario:
+            st.error(mensagem)
+        return
+    pacote = auditar_ficha_completa(
+        ficha,
+        config,
+        obter_segredo("GOOGLE_MAPS_API_KEY"),
+        st.session_state.get("referencia"),
+    )
+    st.session_state.ficha_revisada = ficha
+    st.session_state.rotas = pacote["rotas"]
+    st.session_state.resultado = pacote["resultado"]
+    st.session_state.panorama = pacote["panorama"]
+    st.session_state["_enderecos_pendentes"] = pares_de_endereco(ficha, config)
+    st.rerun()
+
+
+def _painel_resultado(config: dict[str, Any]) -> None:
     resultado = st.session_state.resultado
     if not resultado:
         return
-    if resultado["status"] == "aprovada":
-        st.success("Ficha aprovada. Nenhum apontamento de glosa com os dados conferidos.")
+    erros = resultado.get("erros") or []
+    if resultado.get("status") == "aprovada" and not erros:
+        st.success("Sem pendências (pronta para faturar).")
     else:
-        st.warning(f"Com glosa potencial. {len(resultado['erros'])} apontamento(s).")
-    if resultado.get("quadro"):
-        st.dataframe(pd.DataFrame(resultado["quadro"]), width="stretch", hide_index=True)
-    _mostrar_erros(resultado["erros"])
+        st.error(f"Com {len(erros)} pendência(s) encontrada(s).")
+        for erro in erros:
+            st.markdown(
+                f"- **{erro.get('regra', '')}** · {erro.get('trecho', '')}: "
+                f"{erro.get('problema', '')} {erro.get('correcao', '')}"
+            )
+    st.subheader("Panorama de KM e horários (BDV × mapa)")
+    panorama = st.session_state.get("panorama") or []
+    if panorama:
+        visivel = [
+            {chave: valor for chave, valor in linha.items() if chave not in {"Mapa", "erro", "trecho"}}
+            for linha in panorama
+        ]
+        st.dataframe(pd.DataFrame(visivel), width="stretch", hide_index=True)
+        for linha in panorama:
+            if linha.get("erro"):
+                st.warning(f"{linha.get('Trecho')}: {linha['erro']}")
+            if linha.get("Mapa"):
+                st.markdown(f"[{linha.get('Trecho')} no Google Maps]({linha['Mapa']})")
+    else:
+        st.caption("O panorama aparece depois da auditoria automática.")
+    st.caption("Se um endereço não foi localizado, corrija aqui e recalcule.")
+    st.text_input("Endereço de origem para as rotas", key="w_endereco_origem")
+    st.text_input("Endereço de destino para as rotas", key="w_endereco_destino")
+    if st.button("Corrigir endereços e recalcular"):
+        _recalcular_e_auditar(config)
     ficha = st.session_state.get("ficha_revisada") or {}
     parecer = {
         "criado_em": agora_iso(config.get("fuso_horario", "America/Bahia")),

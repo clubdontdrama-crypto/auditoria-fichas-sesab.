@@ -47,7 +47,7 @@ GOOGLE_MAPS_API_KEY=sua_chave
 
 Reinicie o `rodar_windows.bat` depois de salvar o `.env`.
 
-O endereço da base começa vazio de propósito: cadastre o endereço real em **Unidades** ou em **Administração**. O nome padrão continua GAMA LAURO DE FREITAS.
+O endereço padrão da base é o Delfin Complexo Médico, na Rua das Pitangueiras, Jardim Aeroporto, Lauro de Freitas. Ele fica em `config.json` e pode ser trocado em **Administração**. Com a LGPD confirmada, **Auditar ficha automaticamente** lê a ficha, calcula Base → Origem, Origem → Destino e Destino → Base, e roda as regras. O panorama BDV × mapa aparece no topo.
 
 ## Uso no dia a dia
 

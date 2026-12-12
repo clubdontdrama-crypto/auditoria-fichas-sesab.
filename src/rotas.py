@@ -28,9 +28,12 @@ URL_PLACE = "https://places.googleapis.com/v1/places/"
 URL_NOMINATIM = "https://nominatim.openstreetmap.org/search"
 URL_OSRM = "https://router.project-osrm.org/route/v1/driving"
 USER_AGENT_OSM = "AuditoriaFichasSESAB/1.0"
-# Centro de Lauro de Freitas. Vale só se o Nominatim não achar o nome fantasia.
-# O config.json (base_padrao.latitude/longitude) substitui este par quando preenchido.
-COORDENADA_GAMA_LAURO = (-12.8944, -38.3277)
+# Rua das Pitangueiras, Jardim Aeroporto, Lauro de Freitas, junto ao Delfin / Estrada do Coco.
+# O config.json (base_padrao) substitui este par quando latitude e longitude estão preenchidas.
+COORDENADA_GAMA_LAURO = (-12.8935, -38.327)
+ENDERECO_GAMA_LAURO = (
+    "Delfin Complexo Médico - Rua das Pitangueiras - Jardim Aeroporto, Lauro de Freitas - Bahia"
+)
 _CACHE_GEO: dict[str, tuple[float, float]] = {}
 
 _COORD = re.compile(r"^\s*(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$")
@@ -161,8 +164,21 @@ def _minutos_inteiros(segundos: int | float) -> float:
     return float((Decimal(str(segundos)) / Decimal(60)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def _eh_base_gama(texto: str) -> bool:
+    nome = normalizar_comparacao(texto)
+    if not nome:
+        return False
+    if nome in {"gama lauro de freitas", normalizar_comparacao(ENDERECO_GAMA_LAURO)}:
+        return True
+    if "pitangueiras" in nome and "lauro de freitas" in nome:
+        return True
+    if "delfin" in nome and "lauro de freitas" in nome:
+        return True
+    return False
+
+
 def _coordenada_base(texto: str) -> tuple[float, float] | None:
-    if normalizar_comparacao(texto) != "gama lauro de freitas":
+    if not _eh_base_gama(texto):
         return None
     try:
         from src.config import carregar_config
@@ -221,6 +237,8 @@ def geocodificar(texto: str | None, session: Any | None = None) -> tuple[float, 
     consulta = (texto or "").strip()
     if not consulta:
         raise RotasError("Informe o endereço ou as coordenadas do ponto.")
+    if _eh_base_gama(consulta):
+        return _coordenada_base(consulta) or COORDENADA_GAMA_LAURO
     chave = normalizar_comparacao(consulta)
     guardado = _CACHE_GEO.get(chave)
     if guardado:

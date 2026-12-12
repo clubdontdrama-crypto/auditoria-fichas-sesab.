@@ -39,6 +39,8 @@ def aplicar_ficha(ficha: dict[str, Any]) -> None:
     st.session_state["w_idade"] = ficha.get("idade") or ""
     st.session_state["w_unidade_origem"] = ficha.get("unidade_origem") or ""
     st.session_state["w_unidade_destino"] = ficha.get("unidade_destino") or ""
+    st.session_state["w_endereco_origem"] = ficha.get("endereco_origem") or ""
+    st.session_state["w_endereco_destino"] = ficha.get("endereco_destino") or ""
     st.session_state["w_viatura"] = ficha.get("viatura") or ""
     st.session_state["w_equipe"] = ficha.get("equipe") or ""
     st.session_state["w_datas"] = "\n".join(ficha.get("datas") or [])
@@ -109,6 +111,8 @@ def ler_ficha() -> tuple[dict[str, Any], list[str]]:
     ficha["idade"] = st.session_state.get("w_idade", "").strip() or None
     ficha["unidade_origem"] = st.session_state.get("w_unidade_origem", "").strip() or None
     ficha["unidade_destino"] = st.session_state.get("w_unidade_destino", "").strip() or None
+    ficha["endereco_origem"] = st.session_state.get("w_endereco_origem", "").strip() or None
+    ficha["endereco_destino"] = st.session_state.get("w_endereco_destino", "").strip() or None
     ficha["viatura"] = st.session_state.get("w_viatura", "").strip() or None
     ficha["equipe"] = st.session_state.get("w_equipe", "").strip() or None
     ficha["datas"] = [linha.strip() for linha in st.session_state.get("w_datas", "").splitlines() if linha.strip()]
@@ -146,7 +150,7 @@ def ler_ficha() -> tuple[dict[str, Any], list[str]]:
     return ficha, erros
 
 
-def render_formulario() -> None:
+def render_formulario(mostrar_enderecos: bool = True) -> None:
     """Desenha os campos conferíveis pelo TARM."""
 
     incertos = incertos_atuais()
@@ -162,6 +166,10 @@ def render_formulario() -> None:
         campo_texto("Unidade de origem", "w_unidade_origem", "unidade_origem", incertos)
         campo_texto("Unidade de destino", "w_unidade_destino", "unidade_destino", incertos)
         campo_texto("Equipe", "w_equipe", "equipe", incertos)
+    if mostrar_enderecos:
+        st.caption("Endereço de rua usado nas rotas. Se a leitura só trouxe o nome da unidade, complete aqui.")
+        campo_texto("Endereço de origem", "w_endereco_origem", "endereco_origem", incertos)
+        campo_texto("Endereço de destino", "w_endereco_destino", "endereco_destino", incertos)
     st.text_area("Datas da ficha, uma por linha (dd/mm/aaaa)", key="w_datas", height=80)
     if "datas" in incertos or not str(st.session_state.get("w_datas", "")).strip():
         st.caption("⚠️ Datas vazias ou incertas. Exemplo aceito: 26/03/2026.")

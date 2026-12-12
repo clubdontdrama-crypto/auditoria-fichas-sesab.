@@ -78,10 +78,18 @@ def test_nominatim_bahia_e_cache():
     assert len(sessao.gets) == 2
 
 
-def test_base_gama_quando_nominatim_nao_acha():
-    sessao = _Http(gets=[_Resp(200, []), _Resp(200, [])])
+def test_base_gama_usa_coordenada_da_rua_das_pitangueiras():
+    from src.config import carregar_config
+    from src.rotas import ENDERECO_GAMA_LAURO
+
+    sessao = _Http()
     assert geocodificar("GAMA LAURO DE FREITAS", session=sessao) == COORDENADA_GAMA_LAURO
-    assert len(sessao.gets) == 2
+    assert geocodificar(ENDERECO_GAMA_LAURO, session=sessao) == COORDENADA_GAMA_LAURO
+    assert sessao.gets == []
+    base = carregar_config()["base_padrao"]
+    assert base["endereco"] == ENDERECO_GAMA_LAURO
+    assert base["latitude"] == -12.8935
+    assert base["longitude"] == -38.327
 
 
 def test_endereco_nao_encontrado_explica_o_ponto():
