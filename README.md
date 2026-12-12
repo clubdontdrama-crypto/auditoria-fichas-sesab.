@@ -1,3 +1,33 @@
+# Auditoria de Remoções — Gama Saúde
+
+Painel para a equipe da Gama Saúde receber a Ficha SESAB, a Ficha de Remoção e o BDV, ler os campos sem inventar o que estiver ilegível, comparar a grafia com a SESAB, calcular os três trechos e só liberar **Pronto para envio** quando não houver bloqueio.
+
+O deploy continua no Render com Docker, porta `${PORT:-8501}` e o limite de 512 MiB. `GEMINI_API_KEY` (padrão `gemini-flash-latest`, fallback `gemini-3.5-flash-lite`), `ANTHROPIC_API_KEY` e `GOOGLE_MAPS_API_KEY` seguem opcionais. Sem a chave do Google, o cálculo é uma estimativa OpenStreetMap/OSRM, sem trânsito, e a tela diz isso.
+
+A base oficial é `Delfin Complexo Médico - Rua das Pitangueiras - Jardim Aeroporto, Lauro de Freitas - Bahia`.
+
+## Acesso inicial
+
+Troque estas senhas no primeiro uso. Os hashes ficam no banco; o README só documenta o primeiro acesso.
+
+| Perfil | Login | Senha inicial |
+|---|---|---|
+| Funcionário | `funcionario` | `func12345` |
+| Auditor | `auditor` | `audit12345` |
+| Coordenação | `coordenacao` | `coord12345` |
+
+A demonstração dentro do painel usa apenas dados inventados (Helena Martins Costa, UPA Fictícia do Litoral, Hospital Fictício da Orla).
+
+## O que o fluxo cobre
+
+- Leitura do PDF nativo pela API de visão, com recorte de uma página por vez em JPEG leve e criptografado.
+- Checklist da coordenação: regra só entra em vigor depois de aprovada. Sem regra ativa, o selo é **Auditoria parcial** e **Pronto para envio** fica bloqueado.
+- Comparação de grafia idêntica entre SESAB, ficha de remoção e cabeçalho do BDV.
+- Carimbo ausente, ilegível ou incompleto.
+- Rotas: menor distância, mais rápida e referência da coordenação. Sigla ambígua suspende o trecho.
+- Tolerância inicial 0. Meia-noite, odômetro decrescente e permanência entram na conta.
+- Pendência com mensagem objetiva. Confirmar, justificar ou reenviar não altera o valor lido. Versões anteriores do PDF permanecem cifradas.
+
 # Auditoria de fichas de remoção — SESAB
 
 Painel em português para a equipe de remoção conferir a ficha/BDV **antes** do envio ao faturamento e reduzir glosa. A base padrão é **GAMA LAURO DE FREITAS**.
