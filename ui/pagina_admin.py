@@ -69,6 +69,17 @@ def render(config: dict[str, Any]) -> None:
 
     st.subheader("Tolerâncias e retenção")
     st.caption("Estes valores ficam no config.json. Chaves de API não são gravadas aqui.")
+    from src.visao import resolver_provedor
+
+    info = resolver_provedor(config, obter_segredo("GEMINI_API_KEY"), obter_segredo("ANTHROPIC_API_KEY"))
+    if info.erro:
+        st.caption(info.erro)
+    elif info.mensagem:
+        st.caption(info.mensagem)
+    if obter_segredo("GEMINI_API_KEY"):
+        st.caption("GEMINI_API_KEY: configurada.")
+    else:
+        st.caption("GEMINI_API_KEY: ausente.")
     if obter_segredo("ANTHROPIC_API_KEY"):
         st.caption("ANTHROPIC_API_KEY: configurada.")
     else:
@@ -81,6 +92,10 @@ def render(config: dict[str, Any]) -> None:
 
     if os.environ.get("MODELO_VISAO"):
         st.caption("MODELO_VISAO está definida no ambiente e prevalece sobre o arquivo.")
+    if os.environ.get("MODELO_GEMINI"):
+        st.caption("MODELO_GEMINI está definida no ambiente e prevalece sobre o arquivo.")
+    if os.environ.get("PROVEDOR_VISAO"):
+        st.caption("PROVEDOR_VISAO está definida no ambiente e escolhe o provedor da leitura.")
 
     with st.form("config"):
         permanencia = st.number_input("Permanência máxima (minutos)", min_value=1, value=int(config["permanencia_max_minutos"]))

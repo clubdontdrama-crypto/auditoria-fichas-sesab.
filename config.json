@@ -11,6 +11,8 @@
   "tolerancia_minutos_mais": 0,
   "retencao_arquivos_dias": 90,
   "modelo_visao": "claude-sonnet-4-6",
+  "modelo_gemini": "gemini-flash-latest",
+  "provedor_visao": "",
   "anthropic_max_tokens": 8000,
   "visao_max_paginas": 4,
   "visao_largura_max_px": 1568,

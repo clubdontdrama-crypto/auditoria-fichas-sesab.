@@ -2,7 +2,7 @@
 
 Painel em português para a equipe de remoção conferir a ficha/BDV **antes** do envio ao faturamento e reduzir glosa. A base padrão é **GAMA LAURO DE FREITAS**.
 
-O TARM entra com login, lê a ficha (visão da Anthropic, exemplo ou digitação), confere os campos, calcula os três trechos (Google Routes ou números do Maps) e roda as regras R1 a R9. O resultado fica no SQLite e no relatório mensal, com exportação CSV, Excel e PDF.
+O TARM entra com login, lê a ficha (Google Gemini, Anthropic, exemplo ou digitação), confere os campos, calcula os três trechos (Google Routes ou números do Maps) e roda as regras R1 a R9. O resultado fica no SQLite e no relatório mensal, com exportação CSV, Excel e PDF.
 
 ## Primeiro acesso
 
@@ -30,13 +30,19 @@ A leitura de PDF usa `pdfplumber` (texto) e `pypdfium2` (página em PNG). Não �
 Edite o arquivo `.env` na pasta do projeto:
 
 ```text
-ANTHROPIC_API_KEY=sua_chave
+GEMINI_API_KEY=sua_chave
+MODELO_GEMINI=gemini-flash-latest
+PROVEDOR_VISAO=
+ANTHROPIC_API_KEY=
 MODELO_VISAO=claude-sonnet-4-6
 GOOGLE_MAPS_API_KEY=sua_chave
 ```
 
-- `ANTHROPIC_API_KEY`: API Messages com visão. Sem ela, o painel segue em modo demonstração e digitação manual.
-- `MODELO_VISAO`: opcional. Se estiver preenchida, prevalece sobre `config.json`. O id antigo `claude-sonnet-4-5` foi aposentado na API; o painel usa `claude-sonnet-4-6`.
+- `GEMINI_API_KEY`: leitura da ficha pelo Google AI Studio (cota gratuita). A chave vai no header `x-goog-api-key`, nunca na URL. Se ela existir, o Gemini é o provedor automático, mesmo com `ANTHROPIC_API_KEY` também preenchida.
+- `MODELO_GEMINI`: padrão `gemini-flash-latest`. O id `gemini-2.5-flash` não atende chave nova (404); o painel troca por `gemini-3.5-flash-lite`. Um 404 de qualquer outro modelo também cai nesse substituto.
+- `PROVEDOR_VISAO`: `gemini`, `anthropic` ou vazio. Vazio escolhe Gemini quando `GEMINI_API_KEY` existe e, se não existir, a Anthropic.
+- `ANTHROPIC_API_KEY`: alternativa. Sem nenhuma das duas chaves, o painel segue em demonstração e digitação manual.
+- `MODELO_VISAO`: opcional, só para a Anthropic. Se estiver preenchida, prevalece sobre `config.json`. O id antigo `claude-sonnet-4-5` foi aposentado na API; o painel usa `claude-sonnet-4-6`.
 - `GOOGLE_MAPS_API_KEY`: habilite **Routes API** (`computeRoutes`) e **Places API (New)**. Sem ela, use o link do Maps e o modo manual.
 
 Reinicie o `rodar_windows.bat` depois de salvar o `.env`.
@@ -46,7 +52,7 @@ O endereço da base começa vazio de propósito: cadastre o endereço real em **
 ## Uso no dia a dia
 
 1. **Nova auditoria** — envie o PDF, JPG ou PNG da ficha.
-2. Leia o aviso de LGPD. A leitura pela Anthropic só ocorre se o TARM marcar a confirmação. Exemplos e digitação manual não enviam a ficha.
+2. Leia o aviso de LGPD. A leitura pelo Google Gemini ou pela Anthropic só ocorre se o TARM marcar a confirmação. Exemplos e digitação manual não enviam a ficha.
 3. Para a regra R4, selecione uma referência já cadastrada, preencha os quatro campos ou anexe o segundo documento da SESAB.
 4. Confira os campos com ⚠️ (vazios ou incertos). Corrija e, se a leitura estiver certa, limpe a lista de campos incertos.
 5. Calcule **base × origem**, **origem × destino** e **destino × base**, ou informe KM e minutos no modo manual. Há um link para abrir o trecho no Google Maps.
@@ -81,6 +87,9 @@ O SQLite fica na pasta `data/` (ou em `AUDITORIA_DATA_DIR`). No Streamlit Commun
 3. Em **Secrets**, cole:
 
 ```toml
+GEMINI_API_KEY = "..."
+MODELO_GEMINI = "gemini-flash-latest"
+PROVEDOR_VISAO = ""
 ANTHROPIC_API_KEY = "..."
 GOOGLE_MAPS_API_KEY = "..."
 MODELO_VISAO = "claude-sonnet-4-6"
@@ -92,7 +101,7 @@ MODELO_VISAO = "claude-sonnet-4-6"
 
 1. No Render, crie um **Web Service** com runtime **Docker**. O `render.yaml` já descreve esse serviço (`plan: free`).
 2. O `Dockerfile` escuta em `${PORT:-8501}`. O Render injeta `PORT` (por exemplo `10000`) e o processo usa esse valor.
-3. Variáveis: `ANTHROPIC_API_KEY`, `GOOGLE_MAPS_API_KEY` e, se quiser, `MODELO_VISAO` (padrão `claude-sonnet-4-6`, com PDF e visão). O PDF segue inteiro para a API; o servidor não renderiza as páginas.
+3. Variáveis: `GEMINI_API_KEY`, `MODELO_GEMINI` (padrão `gemini-flash-latest`), `PROVEDOR_VISAO` (vazio = automático), `ANTHROPIC_API_KEY`, `GOOGLE_MAPS_API_KEY` e, se quiser, `MODELO_VISAO` (padrão `claude-sonnet-4-6`). O PDF de até 16 MB segue inteiro para a API; o servidor não renderiza as páginas.
 4. O plano gratuito não tem disco persistente. O banco volta ao estado inicial a cada deploy. Para guardar as auditorias, use um plano com disco em `/app/data` e `AUDITORIA_DATA_DIR=/app/data`.
 
 No Railway, o `Procfile` também usa `$PORT`. O mesmo aviso de disco vale se o volume não estiver montado.
@@ -156,7 +165,7 @@ Quando a regra ou o dado é ambíguo, o sistema aponta o erro. Estas são as dec
 18. O hodômetro dos seis pontos não pode diminuir. Os horários completos precisam estar em ordem cronológica.
 19. A API de rotas usa o trânsito de agora (`departureTime` alguns minutos à frente), com `TRAFFIC_AWARE` e `computeAlternativeRoutes`. Ela não reconstrói o trânsito da hora real da remoção. Para essa hora, o TARM usa o modo manual com os números que viu no Maps.
 20. A leitura sem API não inventa campo: ou recupera o bloco dos PDFs de exemplo, ou lê rótulos explícitos. Foto sem texto fica em branco para digitação.
-21. A visão da Anthropic devolve JSON. Valor com tipo inesperado vira `null` e entra em `campos_incertos`. Número inteiro na idade vira texto (`67` → `"67"`), porque esse valor foi lido, não inventado.
+21. A visão (Google Gemini ou Anthropic) devolve JSON. Valor com tipo inesperado vira `null` e entra em `campos_incertos`. Número inteiro na idade vira texto (`67` → `"67"`), porque esse valor foi lido, não inventado.
 22. Contas novas só são criadas por um administrador.
 23. O expurgo apaga PDF e imagem depois de `retencao_arquivos_dias` (padrão 90; roda no máximo uma vez por dia e também pelo botão). O registro da auditoria permanece, porque o relatório precisa dele.
 24. Qualquer TARM autenticado vê o relatório da base. É ferramenta interna da empresa, não portal do paciente.
@@ -167,7 +176,7 @@ Quando a regra ou o dado é ambíguo, o sistema aponta o erro. Estas são as dec
 
 - Login com PBKDF2-HMAC-SHA256 (600.000 iterações no `config.json`; o número fica gravado em cada usuário).
 - Chaves só em ambiente, `.env` ou secrets do Streamlit. Não há chave no código nem no `config.json`.
-- Aviso e confirmação antes de enviar a imagem à Anthropic.
+- Aviso e confirmação antes de enviar a ficha ao Google Gemini ou à Anthropic. O texto cita o provedor ativo.
 - Sair da sessão apaga os dados da ficha que estavam na tela.
 - Arquivos enviados são apagados no prazo. O relatório operacional (incluindo o nome do paciente necessário ao faturamento) permanece no SQLite até alguém excluir a auditoria.
 
@@ -178,7 +187,7 @@ app.py                 painel Streamlit
 config.json            tolerâncias, base, retenção, modelo
 src/auth.py            hash e validação de senha
 src/db.py              SQLite e migração automática
-src/visao.py           API Messages da Anthropic
+src/visao.py           Google Gemini e Anthropic
 src/rotas.py           Routes, Places e modo manual
 src/regras/            R1 a R9, uma função por regra
 src/relatorios.py      indicadores

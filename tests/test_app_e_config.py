@@ -22,6 +22,8 @@ def test_config_publicado():
     assert dados["retencao_arquivos_dias"] == 90
     assert dados["pbkdf2_iteracoes"] == 600000
     assert dados["modelo_visao"] == "claude-sonnet-4-6"
+    assert dados["modelo_gemini"] == "gemini-flash-latest"
+    assert dados["provedor_visao"] == ""
     assert "ANTHROPIC" not in json.dumps(dados)
     efetivo = carregar_config()
     assert efetivo["base_padrao"]["nome"] == "GAMA LAURO DE FREITAS"

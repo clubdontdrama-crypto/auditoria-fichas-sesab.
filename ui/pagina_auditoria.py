@@ -35,9 +35,9 @@ from src.rotas import (
 )
 from src.tempo import agora_iso
 from src.texto import parse_km, parse_minutos
-from src.visao import VisaoError, ler_arquivo_por_visao
+from src.visao import ProvedorLeitura, VisaoError, ler_arquivo_por_visao, resolver_provedor
 from ui.formulario import aplicar_ficha, garantir_auditoria, ler_ficha, render_formulario
-from ui.lgpd_texto import TEXTO_LGPD
+from ui.lgpd_texto import texto_lgpd
 
 logger = logging.getLogger("auditoria.ui")
 
@@ -162,14 +162,46 @@ def _auditar(config: dict[str, Any]) -> dict[str, Any] | None:
     return resultado
 
 
+def _info_leitura(config: dict[str, Any]) -> ProvedorLeitura:
+    return resolver_provedor(
+        config,
+        obter_segredo("GEMINI_API_KEY"),
+        obter_segredo("ANTHROPIC_API_KEY"),
+    )
+
+
+def _frase_destino(info: ProvedorLeitura) -> str:
+    if info.provedor == "gemini":
+        return "o Google Gemini"
+    if info.provedor == "anthropic":
+        return "a Anthropic"
+    return "fora deste servidor"
+
+
+def _rotulo_lgpd(info: ProvedorLeitura) -> str:
+    if info.provedor == "gemini":
+        return "Confirmo o envio desta ficha à API externa do Google Gemini para leitura automática."
+    if info.provedor == "anthropic":
+        return "Confirmo o envio desta ficha à API externa da Anthropic para leitura automática."
+    return "Confirmo o envio desta ficha à API externa (Google Gemini ou Anthropic) para leitura automática."
+
+
+def _texto_espera(info: ProvedorLeitura, referencia: bool, usa_api: bool) -> str:
+    if not usa_api:
+        return "Lendo o texto do arquivo…"
+    alvo = "a referência" if referencia else "a ficha"
+    return f"Lendo {alvo} com {info.nome}. Aguarde…"
+
+
 def render(config: dict[str, Any]) -> None:
     garantir_auditoria()
+    info = _info_leitura(config)
     st.header("Nova auditoria")
     st.write(
         "Leia a ficha, confira os campos marcados, calcule os três trechos e audite. "
-        "Nada é enviado à Anthropic sem o seu aviso de LGPD."
+        f"Nada é enviado para {_frase_destino(info)} sem o seu aviso de LGPD."
     )
-    _secao_documentos(config)
+    _secao_documentos(config, info)
     st.divider()
     render_formulario()
     st.divider()
@@ -178,7 +210,7 @@ def render(config: dict[str, Any]) -> None:
     _secao_resultado(config)
 
 
-def _secao_documentos(config: dict[str, Any]) -> None:
+def _secao_documentos(config: dict[str, Any], info: ProvedorLeitura) -> None:
     aviso = st.session_state.pop("_aviso_leitura", None)
     if aviso:
         st.warning(aviso)
@@ -189,12 +221,13 @@ def _secao_documentos(config: dict[str, Any]) -> None:
         key="w_arquivo",
     )
     dados_ficha = _guardar_bytes("_bytes_ficha", arquivo) if arquivo is not None else None
-    with st.expander("Aviso de LGPD antes da leitura automática", expanded=not obter_segredo("ANTHROPIC_API_KEY")):
-        st.markdown(TEXTO_LGPD)
-    confirmou = st.checkbox(
-        "Confirmo o envio desta ficha à API externa da Anthropic para leitura automática.",
-        key="w_lgpd",
-    )
+    if info.erro:
+        st.error(info.erro)
+    elif info.mensagem:
+        st.info(info.mensagem)
+    with st.expander("Aviso de LGPD antes da leitura automática", expanded=not info.api_key):
+        st.markdown(texto_lgpd(info.provedor))
+    confirmou = st.checkbox(_rotulo_lgpd(info), key="w_lgpd")
     colunas = st.columns(4)
     with colunas[0]:
         ler = st.button("Ler ficha com a API", type="primary", width="stretch")
@@ -205,11 +238,6 @@ def _secao_documentos(config: dict[str, Any]) -> None:
     with colunas[3]:
         st.button("Limpar formulário", width="stretch", on_click=_carregar_em_branco)
 
-    if not obter_segredo("ANTHROPIC_API_KEY"):
-        st.info(
-            "ANTHROPIC_API_KEY ainda não está configurada. Use os exemplos ou preencha à mão. "
-            "O painel inteiro funciona sem a chave."
-        )
     if (
         dados_ficha
         and arquivo is not None
@@ -228,7 +256,7 @@ def _secao_documentos(config: dict[str, Any]) -> None:
         _ler_arquivo(arquivo, confirmou, config, referencia=False)
 
     st.markdown("**Referência da SESAB para a regra R4**")
-    _bloco_referencia(config)
+    _bloco_referencia(config, info)
     referencia = st.session_state.referencia
     if referencia:
         st.success(
@@ -270,14 +298,11 @@ def _ler_arquivo(arquivo: Any, confirmou: bool, config: dict[str, Any], referenc
     chave = "_bytes_ref" if referencia else "_bytes_ficha"
     dados = _guardar_bytes(chave, arquivo)
     nome = getattr(arquivo, "name", None) or "ficha"
-    usa_api = bool(confirmou and obter_segredo("ANTHROPIC_API_KEY"))
-    if usa_api:
-        aviso = "Lendo a referência com a API. Aguarde…" if referencia else "Lendo a ficha com a API. Aguarde…"
-    else:
-        aviso = "Lendo o texto do arquivo…"
-    with st.spinner(aviso):
+    info = _info_leitura(config)
+    usa_api = bool(confirmou and info.provedor and info.api_key)
+    with st.spinner(_texto_espera(info, referencia, usa_api)):
         try:
-            _ler_conteudo(dados, nome, confirmou, config, referencia)
+            _ler_conteudo(dados, nome, confirmou, config, referencia, info)
         except (VisaoError, LeituraArquivoError, ValueError) as exc:
             st.error(str(exc))
         except Exception:
@@ -296,18 +321,20 @@ def _ler_conteudo(
     confirmou: bool,
     config: dict[str, Any],
     referencia: bool,
+    info: ProvedorLeitura,
 ) -> None:
-    if confirmou and obter_segredo("ANTHROPIC_API_KEY"):
+    if confirmou and info.provedor and info.api_key:
         lado = min(int(config.get("visao_largura_max_px", 1568)), 1568)
         lido = ler_arquivo_por_visao(
             dados,
             nome,
-            config["modelo_visao"],
-            obter_segredo("ANTHROPIC_API_KEY"),
+            info.modelo,
+            info.api_key,
             int(config["anthropic_max_tokens"]),
             max_paginas=int(config.get("visao_max_paginas", 4)),
             lado_max_imagem=lado,
             referencia=referencia,
+            provedor=info.provedor,
         )
         if referencia:
             st.session_state.referencia = lido
@@ -320,8 +347,14 @@ def _ler_conteudo(
             aplicar_ficha(lido)
             st.rerun()
         return
-    if confirmou and not obter_segredo("ANTHROPIC_API_KEY"):
-        st.error("Você confirmou o envio, mas ANTHROPIC_API_KEY não está configurada.")
+    if confirmou and info.erro:
+        st.error(info.erro)
+        return
+    if confirmou and not info.api_key:
+        st.error(
+            "Você confirmou o envio, mas nenhuma chave de leitura está configurada "
+            "(GEMINI_API_KEY ou ANTHROPIC_API_KEY)."
+        )
         return
     texto = ""
     if nome.lower().endswith(".pdf"):
@@ -375,7 +408,9 @@ def _ler_conteudo(
     st.rerun()
 
 
-def _bloco_referencia(config: dict[str, Any]) -> None:
+def _bloco_referencia(config: dict[str, Any], info: ProvedorLeitura) -> None:
+    if info.nome:
+        st.caption(f"A leitura deste documento também vai para {info.nome}, com a mesma confirmação de LGPD.")
     referencias = listar_referencias()
     rotulos = ["—"] + [
         f"#{item['id']} · {item.get('paciente') or 'sem nome'} · {item.get('unidade_origem') or '?'} → {item.get('unidade_destino') or '?'}"

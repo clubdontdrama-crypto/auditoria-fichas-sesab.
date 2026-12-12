@@ -1,8 +1,8 @@
-"""Leitura da ficha pela API Messages da Anthropic, com visão.
+"""Leitura da ficha por visão: Google Gemini ou Anthropic.
 
 O modelo é instruído a devolver JSON estrito e a usar null quando não
 conseguir ler. Esta camada descarta tipos inesperados em vez de completar
-o campo com um palpite.
+o campo com um palpite. A chave nunca entra na URL nem no log.
 """
 
 from __future__ import annotations
@@ -12,11 +12,13 @@ import gc
 import json
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import requests
 
-from src.config import MODELO_VISAO_PADRAO
+from src.config import MODELO_GEMINI_FALLBACK, MODELO_VISAO_PADRAO, modelo_gemini_efetivo
 from src.modelos import ficha_vazia
 from src.pdf_imagens import EnvioDocumento, preparar_envio
 from src.texto import parse_km, parse_minutos
@@ -24,6 +26,9 @@ from src.texto import parse_km, parse_minutos
 logger = logging.getLogger("auditoria.visao")
 
 URL_MESSAGES = "https://api.anthropic.com/v1/messages"
+URL_GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
+# PDFs e fotos pesados no Gemini passam de 60s com folga. O piso pedido é 90s.
+GEMINI_TIMEOUT = 120
 
 PROMPT_FICHA = """Você lê fichas de remoção / BDV de ambulância da SESAB (Bahia), Brasil.
 Extraia somente o que estiver visível no PDF ou na imagem. NUNCA invente nome, idade, unidade, data, horário, KM, carimbo ou justificativa.
@@ -82,46 +87,151 @@ Use null quando ilegível ou ausente. Idade é texto, como escrita. Não complet
 class VisaoError(RuntimeError):
     """Falha ao falar com a API ou ao interpretar a resposta, sem dados clínicos."""
 
-    def __init__(self, mensagem: str, status: int | None = None) -> None:
+    def __init__(self, mensagem: str, status: int | None = None, *, fallback: bool = False) -> None:
         super().__init__(mensagem)
         self.status = status
+        self.fallback = fallback
 
 
-def mensagem_falha_api(status: int) -> str:
-    """Texto em português para o TARM. Não inclui o corpo cru da API."""
+@dataclass(frozen=True)
+class ProvedorLeitura:
+    """Quem vai ler a ficha nesta sessão, sem a chave aparecer em log."""
 
-    if status in (401, 403):
+    provedor: str
+    nome: str
+    modelo: str
+    api_key: str
+    mensagem: str
+    erro: str
+
+
+def _corpo_erro(corpo: str) -> str:
+    return sanitizar_mensagem(corpo or "").lower()
+
+
+def _sem_credito(texto: str) -> bool:
+    return (
+        "credit balance" in texto
+        or "purchase credits" in texto
+        or "plans & billing" in texto
+        or ("credit" in texto and "low" in texto)
+    )
+
+
+def _chave_invalida(texto: str) -> bool:
+    return any(
+        trecho in texto
+        for trecho in (
+            "api key not valid",
+            "invalid api key",
+            "api_key_invalid",
+            "invalid x-api-key",
+            "unauthenticated",
+            "permission_denied",
+        )
+    )
+
+
+def interpretar_erro(provedor: str, status: int, corpo: str) -> tuple[str, bool]:
+    """Mensagem em português e se vale tentar o PDF de novo como JPEG.
+
+    O segundo valor só é verdadeiro para recusa de formato (400). Saldo,
+    chave, cota e modelo não rasterizam a ficha.
+    """
+
+    texto = _corpo_erro(corpo)
+    gemini = provedor == "gemini"
+    nome = "Google Gemini" if gemini else "Anthropic"
+    if not gemini and _sem_credito(texto):
+        return "Conta da Anthropic sem créditos.", False
+    if status == 401 or _chave_invalida(texto):
+        return "Chave de API inválida.", False
+    if status == 403:
+        return f"A chave de API não tem permissão para ler a ficha no {nome}.", False
+    if gemini and (status == 429 or "quota" in texto or "resource_exhausted" in texto or "rate limit" in texto):
+        return "Limite gratuito temporário atingido, aguarde 1 minuto.", False
+    if status in (429, 529):
+        return f"Limite de pedidos da {nome} atingido ({status}). Aguarde um pouco e tente de novo.", False
+    if status == 404:
+        if gemini:
+            return (
+                "O modelo do Google Gemini não está disponível. "
+                f"O substituto automático é {MODELO_GEMINI_FALLBACK}.",
+                False,
+            )
         return (
-            f"A chave da API Anthropic foi recusada ({status}). "
-            "Confira se ANTHROPIC_API_KEY é válida e está autorizada."
+            "O modelo de visão configurado não existe ou foi aposentado (404). "
+            f"Use um modelo Claude atual com visão, como {MODELO_VISAO_PADRAO}.",
+            False,
         )
     if status == 400:
         return (
-            "A API Anthropic recusou o arquivo ou o modelo (400). "
-            "Verifique se o PDF ou a foto está íntegro e se o modelo de visão aceita PDF e imagem."
-        )
-    if status == 404:
-        return (
-            "O modelo de visão configurado não existe ou foi aposentado (404). "
-            f"Use um modelo Claude atual com visão, como {MODELO_VISAO_PADRAO}."
+            f"A API {nome} recusou o arquivo ou o modelo (400). "
+            "Verifique se o PDF ou a foto está íntegro.",
+            True,
         )
     if status == 413:
-        return (
-            "O arquivo é grande demais para a API (413). "
-            "Envie um PDF menor ou uma foto da ficha."
-        )
-    if status in (429, 529):
-        return (
-            f"A API Anthropic atingiu o limite de pedidos ({status}). Aguarde um pouco e tente de novo."
-        )
+        return "O arquivo é grande demais para a API. Envie um PDF menor ou uma foto da ficha.", False
     if status in (408, 504):
-        return "A API Anthropic demorou demais para responder. Tente de novo."
+        return f"A {nome} demorou demais para responder. Tente de novo.", False
     if status >= 500:
-        return "A API Anthropic está indisponível no momento. Tente de novo em alguns minutos."
+        return f"A API {nome} está indisponível no momento. Tente de novo em alguns minutos.", False
     return (
-        f"A API Anthropic devolveu o erro {status}. Nada foi gravado. "
-        "Tente de novo ou preencha a ficha à mão."
+        f"A API {nome} devolveu o erro {status}. Nada foi gravado. "
+        "Tente de novo ou preencha a ficha à mão.",
+        False,
     )
+
+
+def resolver_provedor(config: dict[str, Any] | None, gemini_api_key: str, anthropic_api_key: str) -> ProvedorLeitura:
+    """Gemini ganha no automático quando a chave dele existe, mesmo com a Anthropic ao lado."""
+
+    dados = config or {}
+    pedido = str(dados.get("provedor_visao") or "").strip().lower()
+    chave_gemini = (gemini_api_key or "").strip()
+    chave_anthropic = (anthropic_api_key or "").strip()
+    if pedido and pedido not in ("gemini", "anthropic"):
+        return ProvedorLeitura(
+            "",
+            "",
+            "",
+            "",
+            "",
+            "PROVEDOR_VISAO deve ser gemini ou anthropic.",
+        )
+    if pedido == "gemini":
+        provedor = "gemini"
+    elif pedido == "anthropic":
+        provedor = "anthropic"
+    elif chave_gemini:
+        provedor = "gemini"
+    elif chave_anthropic:
+        provedor = "anthropic"
+    else:
+        return ProvedorLeitura(
+            "",
+            "",
+            "",
+            "",
+            "Nenhuma chave de leitura automática está configurada (GEMINI_API_KEY ou ANTHROPIC_API_KEY). "
+            "Use os exemplos ou preencha à mão.",
+            "",
+        )
+    if provedor == "gemini":
+        modelo = modelo_gemini_efetivo(str(dados.get("modelo_gemini") or ""))
+        nome = "Google Gemini"
+        chave = chave_gemini
+        erro = "" if chave else "GEMINI_API_KEY não está configurada."
+        mensagem = f"Leitura automática: Google Gemini ({modelo})."
+    else:
+        modelo = str(dados.get("modelo_visao") or MODELO_VISAO_PADRAO).strip() or MODELO_VISAO_PADRAO
+        nome = "Anthropic"
+        chave = chave_anthropic
+        erro = "" if chave else "ANTHROPIC_API_KEY não está configurada."
+        mensagem = f"Leitura automática: Anthropic ({modelo})."
+    if erro:
+        mensagem = erro
+    return ProvedorLeitura(provedor, nome, modelo, chave, mensagem, erro)
 
 
 def sanitizar_mensagem(texto: str) -> str:
@@ -382,7 +492,8 @@ def _chamar_modelo(
         gc.collect()
     if resposta.status_code >= 400:
         logger.info("anthropic status=%s", resposta.status_code)
-        raise VisaoError(mensagem_falha_api(resposta.status_code), status=resposta.status_code)
+        mensagem, fallback = interpretar_erro("anthropic", resposta.status_code, getattr(resposta, "text", "") or "")
+        raise VisaoError(mensagem, status=resposta.status_code, fallback=fallback)
     logger.info("anthropic status=%s", resposta.status_code)
     try:
         payload = resposta.json()
@@ -460,6 +571,127 @@ def montar_conteudo(envio: EnvioDocumento, prompt: str) -> list[dict[str, Any]]:
     return conteudo
 
 
+def montar_partes_gemini(envio: EnvioDocumento, prompt: str) -> list[dict[str, Any]]:
+    """PDF nativo ou JPEG leve, no formato inline_data do Gemini."""
+
+    partes: list[dict[str, Any]] = []
+    if envio.modo == "pdf":
+        if not envio.pdf:
+            raise VisaoError("O PDF da ficha está vazio.")
+        codificado = base64.standard_b64encode(envio.pdf)
+        partes.append(
+            {"inline_data": {"mime_type": "application/pdf", "data": codificado.decode("ascii")}}
+        )
+        del codificado
+    else:
+        if not envio.imagens:
+            raise VisaoError("Nenhuma imagem da ficha para enviar.")
+        for dados, media in envio.imagens:
+            codificado = base64.standard_b64encode(dados)
+            partes.append({"inline_data": {"mime_type": media, "data": codificado.decode("ascii")}})
+            del codificado
+    partes.append({"text": prompt})
+    return partes
+
+
+def _url_gemini(modelo: str) -> str:
+    return URL_GEMINI.format(modelo=quote(modelo, safe=""))
+
+
+def _texto_gemini(resposta: Any) -> str:
+    try:
+        payload = resposta.json()
+    except ValueError as exc:
+        raise VisaoError("O Google Gemini não devolveu JSON.") from exc
+    candidatos = payload.get("candidates") if isinstance(payload, dict) else None
+    if not isinstance(candidatos, list) or not candidatos or not isinstance(candidatos[0], dict):
+        raise VisaoError("O Google Gemini não devolveu a leitura da ficha.")
+    conteudo = candidatos[0].get("content")
+    partes = conteudo.get("parts") if isinstance(conteudo, dict) else None
+    if not isinstance(partes, list):
+        raise VisaoError("O Google Gemini não devolveu texto.")
+    textos = [parte.get("text", "") for parte in partes if isinstance(parte, dict) and parte.get("text")]
+    if not textos:
+        raise VisaoError("O Google Gemini não devolveu texto.")
+    return "\n".join(textos)
+
+
+def _post_gemini(partes: list[dict[str, Any]], modelo: str, api_key: str, session: Any | None) -> str:
+    if not api_key:
+        raise VisaoError("A variável GEMINI_API_KEY não está configurada.")
+    url = _url_gemini(modelo)
+    if api_key in url or "key=" in url:
+        raise VisaoError("A chave do Gemini não pode ir na URL.")
+    sessao = session or requests
+    try:
+        resposta = sessao.post(
+            url,
+            headers={
+                "x-goog-api-key": api_key,
+                "content-type": "application/json",
+            },
+            json={
+                "contents": [{"role": "user", "parts": partes}],
+                "generationConfig": {
+                    "temperature": 0,
+                    "responseMimeType": "application/json",
+                },
+            },
+            timeout=GEMINI_TIMEOUT,
+        )
+    except requests.Timeout as exc:
+        raise VisaoError(
+            "A leitura excedeu o tempo limite do Google Gemini. Tente de novo ou envie uma ficha menor.",
+            status=408,
+        ) from exc
+    except requests.ConnectionError as exc:
+        raise VisaoError(
+            "Não foi possível conectar ao Google Gemini. Verifique a rede e tente de novo."
+        ) from exc
+    except requests.RequestException as exc:
+        raise VisaoError("Erro de rede ao contactar o Google Gemini. Tente de novo.") from exc
+    if resposta.status_code >= 400:
+        logger.info("gemini status=%s modelo=%s", resposta.status_code, modelo)
+        mensagem, fallback = interpretar_erro("gemini", resposta.status_code, getattr(resposta, "text", "") or "")
+        raise VisaoError(mensagem, status=resposta.status_code, fallback=fallback)
+    logger.info("gemini status=%s modelo=%s", resposta.status_code, modelo)
+    return _texto_gemini(resposta)
+
+
+def _chamar_gemini(
+    partes: list[dict[str, Any]],
+    modelo: str,
+    api_key: str,
+    session: Any | None,
+) -> str:
+    efetivo = modelo_gemini_efetivo(modelo)
+    try:
+        try:
+            return _post_gemini(partes, efetivo, api_key, session)
+        except VisaoError as exc:
+            if exc.status == 404 and efetivo != MODELO_GEMINI_FALLBACK:
+                logger.info("gemini 404 modelo=%s; tentando %s", efetivo, MODELO_GEMINI_FALLBACK)
+                return _post_gemini(partes, MODELO_GEMINI_FALLBACK, api_key, session)
+            raise
+    finally:
+        partes.clear()
+        gc.collect()
+
+
+def _disparar_leitura(
+    envio: EnvioDocumento,
+    prompt: str,
+    provedor: str,
+    modelo: str,
+    api_key: str,
+    max_tokens: int,
+    session: Any | None,
+) -> str:
+    if provedor == "gemini":
+        return _chamar_gemini(montar_partes_gemini(envio, prompt), modelo, api_key, session)
+    return _chamar_modelo(montar_conteudo(envio, prompt), modelo, api_key, max_tokens, session)
+
+
 def ler_arquivo_por_visao(
     dados: bytes,
     nome: str,
@@ -471,11 +703,13 @@ def ler_arquivo_por_visao(
     lado_max_imagem: int = 1568,
     session: Any | None = None,
     referencia: bool = False,
+    provedor: str = "anthropic",
 ) -> dict[str, Any]:
     """Lê a ficha ou a referência. PDF vai nativo; foto já vem redimensionada.
 
-    Se a API recusar o PDF (400), tenta uma vez o fallback em JPEG de baixa
-    resolução. Outros erros (chave, limite, rede, tempo) não rasterizam.
+    Se a API recusar o formato do PDF (400), tenta uma vez o JPEG leve.
+    Cota, chave, saldo e tempo esgotado não rasterizam. No Gemini, 404 troca
+    o modelo por gemini-3.5-flash-lite uma vez.
     """
 
     prompt = PROMPT_REFERENCIA if referencia else PROMPT_FICHA
@@ -487,9 +721,9 @@ def ler_arquivo_por_visao(
         lado_max_imagem=lado_max_imagem,
     )
     try:
-        texto = _chamar_modelo(montar_conteudo(envio, prompt), modelo, api_key, max_tokens, session)
+        texto = _disparar_leitura(envio, prompt, provedor, modelo, api_key, max_tokens, session)
     except VisaoError as exc:
-        if envio.modo != "pdf" or exc.status != 400:
+        if envio.modo != "pdf" or not exc.fallback:
             raise
         envio = preparar_envio(
             dados,
@@ -498,7 +732,7 @@ def ler_arquivo_por_visao(
             lado_max_imagem=lado_max_imagem,
             forcar_imagem=True,
         )
-        texto = _chamar_modelo(montar_conteudo(envio, prompt), modelo, api_key, max_tokens, session)
+        texto = _disparar_leitura(envio, prompt, provedor, modelo, api_key, max_tokens, session)
     finally:
         envio.imagens.clear()
         envio.pdf = None

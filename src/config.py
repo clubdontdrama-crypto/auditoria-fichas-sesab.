@@ -24,6 +24,11 @@ MODELOS_VISAO_APOSENTADOS = frozenset(
         "claude-sonnet-4-5-20250929",
     }
 )
+# gemini-2.5-flash responde 404 para chaves novas (dez/2026).
+# gemini-flash-latest é o padrão; se esse id falhar, a leitura cai em gemini-3.5-flash-lite.
+MODELO_GEMINI_PADRAO = "gemini-flash-latest"
+MODELO_GEMINI_FALLBACK = "gemini-3.5-flash-lite"
+MODELOS_GEMINI_APOSENTADOS = frozenset({"gemini-2.5-flash"})
 
 # Valores usados quando o config.json não traz a chave.
 # Tolerâncias padrão: 0,5 km a menos e 0 km a mais; permanência de 30 minutos.
@@ -40,6 +45,8 @@ PADRAO: dict[str, Any] = {
     "tolerancia_minutos_mais": 0,
     "retencao_arquivos_dias": 90,
     "modelo_visao": MODELO_VISAO_PADRAO,
+    "modelo_gemini": MODELO_GEMINI_PADRAO,
+    "provedor_visao": "",
     "anthropic_max_tokens": 8000,
     "visao_max_paginas": 4,
     "visao_largura_max_px": 1568,
@@ -91,7 +98,29 @@ def carregar_config(caminho: Path | None = None) -> dict[str, Any]:
         config["modelo_visao"] = modelo
     if str(config.get("modelo_visao") or "").strip() in MODELOS_VISAO_APOSENTADOS:
         config["modelo_visao"] = MODELO_VISAO_PADRAO
+    modelo_gemini = os.environ.get("MODELO_GEMINI", "").strip()
+    if modelo_gemini:
+        config["modelo_gemini"] = modelo_gemini
+    config["modelo_gemini"] = modelo_gemini_efetivo(str(config.get("modelo_gemini") or ""))
+    provedor = os.environ.get("PROVEDOR_VISAO", "").strip().lower()
+    if provedor:
+        config["provedor_visao"] = provedor
+    elif not str(config.get("provedor_visao") or "").strip():
+        config["provedor_visao"] = ""
     return config
+
+
+def modelo_gemini_efetivo(modelo: str) -> str:
+    """Troca o id aposentado antes da chamada. Vazio usa o padrão atual."""
+
+    nome = (modelo or "").strip()
+    if nome.startswith("models/"):
+        nome = nome.split("/", 1)[1]
+    if not nome:
+        return MODELO_GEMINI_PADRAO
+    if nome in MODELOS_GEMINI_APOSENTADOS:
+        return MODELO_GEMINI_FALLBACK
+    return nome
 
 
 def salvar_config(config: dict[str, Any], caminho: Path | None = None) -> None:

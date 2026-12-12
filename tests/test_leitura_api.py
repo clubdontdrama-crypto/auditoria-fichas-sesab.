@@ -142,9 +142,9 @@ def test_erro_401_429_e_timeout_nao_rasterizam(monkeypatch):
         raise AssertionError("401 deveria falhar")
     except VisaoError as exc:
         assert exc.status == 401
+        assert exc.fallback is False
         texto = str(exc)
-        assert "401" in texto
-        assert "chave" in texto.lower()
+        assert texto == "Chave de API inválida."
         assert "sk-ant-segredo" not in texto
 
     sessao_429 = _Sessao(_Resposta(429, texto="rate limit"))
@@ -258,10 +258,7 @@ def test_ui_mostra_spinner_e_erro_401(monkeypatch):
     monkeypatch.setattr(pagina, "obter_segredo", lambda nome: "sk-ant-teste" if nome == "ANTHROPIC_API_KEY" else "")
 
     def falha(*_args, **_kwargs):
-        raise VisaoError(
-            "A chave da API Anthropic foi recusada (401). Confira se ANTHROPIC_API_KEY é válida e está autorizada.",
-            status=401,
-        )
+        raise VisaoError("Chave de API inválida.", status=401)
 
     monkeypatch.setattr(pagina, "ler_arquivo_por_visao", falha)
     arquivo = _Arquivo("ficha.pdf", _pdf())
@@ -269,8 +266,8 @@ def test_ui_mostra_spinner_e_erro_401(monkeypatch):
     pagina._ler_arquivo(arquivo, True, _config(), referencia=False)
     assert arquivo.leituras == 1
     assert tela.spinners
-    assert "API" in tela.spinners[0]
-    assert any("401" in msg and "chave" in msg.lower() for msg in tela.erros)
+    assert "Anthropic" in tela.spinners[0]
+    assert any("Chave de API inválida" in msg for msg in tela.erros)
 
 
 def test_ui_nao_deixa_excecao_inesperada_derrubar_a_pagina(monkeypatch):
@@ -288,6 +285,249 @@ def test_ui_nao_deixa_excecao_inesperada_derrubar_a_pagina(monkeypatch):
     assert tela.erros
     assert all("kaboom" not in msg for msg in tela.erros)
     assert any("Não foi possível concluir a leitura" in msg for msg in tela.erros)
+
+
+def _resposta_gemini(ficha: dict) -> _Resposta:
+    import json
+
+    return _Resposta(200, {"candidates": [{"content": {"parts": [{"text": json.dumps(ficha)}]}}]})
+
+
+class _SessaoGemini:
+    def __init__(self, respostas):
+        self.respostas = list(respostas)
+        self.chamadas = []
+
+    def post(self, url, headers=None, json=None, timeout=None):
+        self.chamadas.append(
+            {
+                "url": url,
+                "headers": dict(headers or {}),
+                "json": copy.deepcopy(json),
+                "timeout": timeout,
+            }
+        )
+        if not self.respostas:
+            raise AssertionError("post a mais")
+        return self.respostas.pop(0)
+
+
+def _parte_gemini(chamada):
+    return chamada["json"]["contents"][0]["parts"][0]
+
+
+def test_selecao_de_provedor_prioriza_gemini():
+    from src.visao import resolver_provedor
+
+    ambos = resolver_provedor({"modelo_gemini": "gemini-flash-latest"}, "AIza-teste", "sk-ant-teste")
+    assert ambos.provedor == "gemini"
+    assert ambos.nome == "Google Gemini"
+    assert ambos.modelo == "gemini-flash-latest"
+    assert resolver_provedor({}, "", "sk-ant-teste").provedor == "anthropic"
+    forcado = resolver_provedor({"provedor_visao": "anthropic", "modelo_visao": MODELO_VISAO_PADRAO}, "AIza-teste", "sk-ant-teste")
+    assert forcado.provedor == "anthropic"
+    assert forcado.nome == "Anthropic"
+    assert resolver_provedor({}, "", "").provedor == ""
+    invalido = resolver_provedor({"provedor_visao": "openai"}, "AIza-teste", "sk-ant-teste")
+    assert invalido.provedor == ""
+    assert "gemini ou anthropic" in invalido.erro
+
+
+def test_gemini_pdf_nativo_e_json(monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise AssertionError("PDF nativo não deveria rasterizar")
+
+    monkeypatch.setattr("src.pdf_imagens.pdf_para_jpegs", boom)
+    dados = _pdf()
+    sessao = _SessaoGemini([_resposta_gemini({"paciente": "Ana"})])
+    ficha = ler_arquivo_por_visao(
+        dados,
+        "ficha.pdf",
+        "gemini-flash-latest",
+        "AIza-segredo",
+        200,
+        session=sessao,
+        provedor="gemini",
+    )
+    assert ficha["paciente"] == "Ana"
+    chamada = sessao.chamadas[0]
+    assert chamada["url"] == (
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
+    )
+    assert "key=" not in chamada["url"]
+    assert "AIza-segredo" not in chamada["url"]
+    assert chamada["headers"]["x-goog-api-key"] == "AIza-segredo"
+    assert chamada["timeout"] >= 90
+    assert chamada["json"]["generationConfig"] == {"temperature": 0, "responseMimeType": "application/json"}
+    parte = _parte_gemini(chamada)
+    assert parte["inline_data"]["mime_type"] == "application/pdf"
+    assert base64.standard_b64decode(parte["inline_data"]["data"]) == dados
+
+
+def test_gemini_foto_vai_em_jpeg_leve():
+    imagem = Image.new("RGB", (1800, 900), (20, 40, 60))
+    buffer = io.BytesIO()
+    imagem.save(buffer, format="JPEG", quality=90)
+    imagem.close()
+    sessao = _SessaoGemini([_resposta_gemini({"paciente": "Foto"})])
+    ficha = ler_arquivo_por_visao(
+        buffer.getvalue(),
+        "celular.jpg",
+        "gemini-flash-latest",
+        "AIza-segredo",
+        200,
+        session=sessao,
+        provedor="gemini",
+    )
+    assert ficha["paciente"] == "Foto"
+    parte = _parte_gemini(sessao.chamadas[0])
+    assert parte["inline_data"]["mime_type"] == "image/jpeg"
+    jpeg = base64.standard_b64decode(parte["inline_data"]["data"])
+    with Image.open(io.BytesIO(jpeg)) as saida:
+        assert max(saida.size) <= LADO_MAX_IMAGEM
+    assert "AIza-segredo" not in sessao.chamadas[0]["url"]
+
+
+def test_gemini_404_cai_para_flash_lite(monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise AssertionError("404 de modelo não deveria rasterizar")
+
+    monkeypatch.setattr("src.pdf_imagens.pdf_para_jpegs", boom)
+    sessao = _SessaoGemini(
+        [
+            _Resposta(404, texto="This model models/gemini-flash-latest is no longer available to new users"),
+            _resposta_gemini({"paciente": "Lia"}),
+        ]
+    )
+    ficha = ler_arquivo_por_visao(
+        _pdf(),
+        "ficha.pdf",
+        "gemini-flash-latest",
+        "AIza-segredo",
+        100,
+        session=sessao,
+        provedor="gemini",
+    )
+    assert ficha["paciente"] == "Lia"
+    assert "gemini-flash-latest" in sessao.chamadas[0]["url"]
+    assert sessao.chamadas[1]["url"].endswith("gemini-3.5-flash-lite:generateContent")
+    assert "AIza-segredo" not in sessao.chamadas[1]["url"]
+    assert sessao.chamadas[1]["headers"]["x-goog-api-key"] == "AIza-segredo"
+
+
+def test_gemini_25_flash_nem_e_chamado(monkeypatch):
+    from src.config import MODELO_GEMINI_FALLBACK
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("modelo aposentado não deveria rasterizar")
+
+    monkeypatch.setattr("src.pdf_imagens.pdf_para_jpegs", boom)
+    sessao = _SessaoGemini([_resposta_gemini({"paciente": "Novo"})])
+    ficha = ler_arquivo_por_visao(
+        _pdf(),
+        "ficha.pdf",
+        "gemini-2.5-flash",
+        "AIza-segredo",
+        100,
+        session=sessao,
+        provedor="gemini",
+    )
+    assert ficha["paciente"] == "Novo"
+    assert len(sessao.chamadas) == 1
+    assert sessao.chamadas[0]["url"].endswith(f"{MODELO_GEMINI_FALLBACK}:generateContent")
+    assert "gemini-2.5-flash" not in sessao.chamadas[0]["url"]
+
+
+def test_erros_amigaveis_de_saldo_cota_e_chave(monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise AssertionError("este erro não deveria rasterizar")
+
+    monkeypatch.setattr("src.pdf_imagens.pdf_para_jpegs", boom)
+    saldo = _Sessao(
+        [
+            _Resposta(
+                400,
+                texto='{"error":{"message":"Your credit balance is too low to access the Anthropic API"}}',
+            )
+        ]
+    )
+    try:
+        ler_arquivo_por_visao(_pdf(), "ficha.pdf", MODELO_VISAO_PADRAO, "sk-ant-teste", 50, session=saldo)
+        raise AssertionError("saldo deveria falhar")
+    except VisaoError as exc:
+        assert str(exc) == "Conta da Anthropic sem créditos."
+        assert exc.fallback is False
+
+    cota = _SessaoGemini(
+        [_Resposta(429, texto='{"error":{"message":"Quota exceeded for AIza-segredo","status":"RESOURCE_EXHAUSTED"}}')]
+    )
+    try:
+        ler_arquivo_por_visao(
+            _pdf(),
+            "ficha.pdf",
+            "gemini-flash-latest",
+            "AIza-segredo",
+            50,
+            session=cota,
+            provedor="gemini",
+        )
+        raise AssertionError("cota deveria falhar")
+    except VisaoError as exc:
+        assert str(exc) == "Limite gratuito temporário atingido, aguarde 1 minuto."
+        assert "AIza-segredo" not in str(exc)
+        assert exc.fallback is False
+
+    chave = _SessaoGemini(
+        [_Resposta(400, texto='{"error":{"message":"API key not valid. Please pass a valid API key. AIza-segredo"}}')]
+    )
+    try:
+        ler_arquivo_por_visao(
+            _pdf(),
+            "ficha.pdf",
+            "gemini-flash-latest",
+            "AIza-segredo",
+            50,
+            session=chave,
+            provedor="gemini",
+        )
+        raise AssertionError("chave deveria falhar")
+    except VisaoError as exc:
+        assert str(exc) == "Chave de API inválida."
+        assert "AIza-segredo" not in str(exc)
+
+
+def test_ui_prioriza_gemini_no_spinner(monkeypatch):
+    from ui import pagina_auditoria as pagina
+
+    tela = _St()
+    monkeypatch.setattr(pagina, "st", tela)
+
+    def segredo(nome):
+        return {"GEMINI_API_KEY": "AIza-teste", "ANTHROPIC_API_KEY": "sk-ant-teste"}.get(nome, "")
+
+    monkeypatch.setattr(pagina, "obter_segredo", segredo)
+    capturado = {}
+
+    def falha(*args, **kwargs):
+        capturado["modelo"] = args[2]
+        capturado["provedor"] = kwargs.get("provedor")
+        raise VisaoError("Chave de API inválida.", status=401)
+
+    monkeypatch.setattr(pagina, "ler_arquivo_por_visao", falha)
+    pagina._ler_arquivo(_Arquivo("ficha.pdf", _pdf()), True, _config(), referencia=False)
+    assert capturado["provedor"] == "gemini"
+    assert capturado["modelo"] == "gemini-flash-latest"
+    assert "Google Gemini" in tela.spinners[0]
+    assert any(msg == "Chave de API inválida." for msg in tela.erros)
+
+
+def test_modelo_gemini_aposentado_na_config(monkeypatch):
+    from src.config import MODELO_GEMINI_FALLBACK
+
+    monkeypatch.setenv("MODELO_GEMINI", "gemini-2.5-flash")
+    assert carregar_config()["modelo_gemini"] == MODELO_GEMINI_FALLBACK
+    monkeypatch.setenv("MODELO_GEMINI", "gemini-flash-latest")
+    assert carregar_config()["modelo_gemini"] == "gemini-flash-latest"
 
 
 def test_modelo_aposentado_nao_vai_para_a_api(monkeypatch):
